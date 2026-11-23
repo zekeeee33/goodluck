@@ -220,20 +220,31 @@ class PayrollService:
                 "deleted",
             }:
                 continue
+
             trip_driver_id = trip.get("driver_id")
+            driver_id = trip_driver_id if drivers_by_id.get(str(trip_driver_id)) else None
             trip_driver_name = trip.get("driver_name") or trip.get("name")
-            driver_keys: list[str] = []
-            if trip_driver_id is not None:
-                driver_keys.append(f"id:{trip_driver_id}")
             name_key = _normalized_driver_name(trip_driver_name)
-            if name_key:
-                driver_keys.append(f"name:{name_key}")
-            if not driver_keys:
+            if driver_id is None and name_key:
+                matches = drivers_by_name.get(name_key, [])
+                if not matches and len(name_key.split()) == 1:
+                    last_name_key = name_key.strip(".,")
+                    matches = drivers_by_last_name.get(last_name_key, [])
+                if len(matches) == 1:
+                    driver_id = matches[0].get("id")
+
+            if driver_id is not None:
+                driver_key = f"id:{driver_id}"
+            elif trip_driver_id is not None:
+                driver_key = f"id:{trip_driver_id}"
+            elif name_key:
+                driver_key = f"name:{name_key}"
+            else:
                 continue
-            for driver_key in driver_keys:
-                current = reference_trip_by_driver.get(driver_key)
-                if current is None or str(self._trip_date(current)) < str(trip_date):
-                    reference_trip_by_driver[driver_key] = trip
+
+            current = reference_trip_by_driver.get(driver_key)
+            if current is None or str(self._trip_date(current)) < str(trip_date):
+                reference_trip_by_driver[driver_key] = trip
 
         for driver_key, reference_trip in reference_trip_by_driver.items():
             trip_id = str(reference_trip.get("trip_id", reference_trip.get("id", "")))
@@ -251,6 +262,8 @@ class PayrollService:
                     matches = drivers_by_last_name.get(last_name_key, [])
                 if len(matches) == 1:
                     driver_id = matches[0].get("id")
+            if driver_id is not None and drivers_by_id.get(str(driver_id)):
+                driver_key = f"id:{driver_id}"
             ref_driver_name = (
                 (drivers_by_id.get(str(driver_id)) or {}).get("name")
                 if driver_id is not None else None

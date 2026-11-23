@@ -265,6 +265,10 @@ class AdminTripRecordsTests(unittest.TestCase):
         self.assertIn("if p_page is null or p_page < 1", migration)
         self.assertNotIn("p_page < 14", migration)
         self.assertIn("p_page_size not in (10, 25, 50, 100)", migration)
+        self.assertIn(
+            "coalesce(nullif(trailer.plate_number, ''), nullif(trip.trailer_plate_no, '')) as trailer_plate",
+            migration,
+        )
         self.assertIn("'pending_arrivals'", migration)
         self.assertIn("'driver_route_summary'", migration)
         self.assertIn("count(*) as total_trips\n        from filtered_records", migration)
@@ -276,10 +280,15 @@ class AdminTripRecordsTests(unittest.TestCase):
         index_path = os.path.join(
             os.path.dirname(__file__), "..", "static", "index.html"
         )
+        style_path = os.path.join(
+            os.path.dirname(__file__), "..", "static", "style.css"
+        )
         with open(app_js_path, encoding="utf-8") as app_js_file:
             app_js = app_js_file.read()
         with open(index_path, encoding="utf-8") as index_file:
             index_html = index_file.read()
+        with open(style_path, encoding="utf-8") as style_file:
+            style_css = style_file.read()
 
         self.assertIn('href="#trip-records" data-page="trip-records" data-role="administrator"', index_html)
         self.assertIn('href="#trip-reports" data-page="trip-reports" data-role="administrator"', index_html)
@@ -290,7 +299,10 @@ class AdminTripRecordsTests(unittest.TestCase):
         self.assertIn("Trip Records", trip_records_markup)
         self.assertIn("renderDriverRouteSummary(records.driverRouteSummary)", trip_records_markup)
         self.assertIn("Summary per driver", app_js)
-        self.assertIn("No. of Trips", app_js)
+        self.assertIn('class="trip-driver-route-summary-total-heading">Total</th>', app_js)
+        self.assertIn("trip-driver-route-summary-path", app_js)
+        self.assertIn(".trip-driver-route-summary-path", style_css)
+        self.assertIn("var(--surface-soft)", style_css)
         self.assertIn('<details class="trip-record-filter-disclosure"', trip_records_markup)
         self.assertIn('aria-label="Trip record filters"', trip_records_markup)
         self.assertNotIn("trip-duplicate-panel", trip_records_markup)
@@ -1468,6 +1480,61 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertEqual(report["drivers"][0]["total_trips"], 1)
         self.assertEqual(report["drivers"][0]["gross_pay"], "900.00")
 
+    def test_each_registered_driver_gets_a_canonical_reference_trip(self):
+        from payroll import PayrollService
+
+        manager = SimpleNamespace(
+            client=Mock(),
+            _execute=Mock(return_value=SimpleNamespace(data=[])),
+            list_drivers=lambda: [
+                {"id": 1, "name": "Jane Doe"},
+                {"id": 2, "name": "John Smith"},
+            ],
+            list_driver_pay_rates=lambda: [
+                {"route_class": "short", "allowance": "200.00"},
+                {"route_class": "long", "allowance": "900.00"},
+            ],
+            list_trips=Mock(side_effect=[
+                [],
+                [
+                    {
+                        "id": 10,
+                        "trip_id": 10,
+                        "driver_id": None,
+                        "driver_name": "Jane Doe",
+                        "shipment_date": "2026-10-28",
+                        "origin": "GENSAN",
+                        "destination": "DAV2",
+                    },
+                    {
+                        "id": 12,
+                        "trip_id": 12,
+                        "driver_id": None,
+                        "driver_name": "John Smith",
+                        "shipment_date": "2026-10-29",
+                        "origin": "DAV1",
+                        "destination": "PLAS",
+                    },
+                ],
+            ]),
+        )
+        service = PayrollService(manager)
+        service._get_period = Mock(return_value=None)
+        service._rows = Mock(return_value=[])
+
+        report = service.report("2026-11-01", "2026-11-07")
+        reference_rows = [trip for trip in report["trips"] if trip.get("reference_only")]
+
+        self.assertEqual(len(reference_rows), 2)
+        self.assertEqual(
+            {trip["driver_key"] for trip in reference_rows},
+            {"id:1", "id:2"},
+        )
+        self.assertEqual(
+            {trip["driver_name"] for trip in reference_rows},
+            {"Jane Doe", "John Smith"},
+        )
+
     def test_truck_route_rates_match_directional_capacity_and_flag_missing_config(self):
         self.assertEqual(str(truck_route_rate("GENSAN", "DAV2", 36)), "11000.00")
         self.assertEqual(str(truck_route_rate("GENSAN", "DAV2", 46)), "14000.00")
@@ -1507,6 +1574,7 @@ class PayrollCalculationTests(unittest.TestCase):
     def test_historical_route_backfill_matches_named_locations_and_known_capacity(self):
         migration_path = os.path.join(
             os.path.dirname(__file__), "..",
+            "Sql snippets",
             "supabase_trip_route_rate_backfill.sql",
         )
         with open(migration_path, encoding="utf-8") as migration_file:
@@ -1521,6 +1589,23 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertIn("configured_rate.pallet_capacity", migration)
         self.assertIn("trip.truck_route_rate is null", migration)
         self.assertIn("when resolved.rate_id is not null then false", migration)
+        self.assertIn("MUA538's 36-pallet rated capacity", migration)
+        self.assertIn("set pallet_capacity = trailer.pallet_capacity", migration)
+
+    def test_trailer_plate_backfill_uses_exact_registered_plate_match(self):
+        migration_path = os.path.join(
+            os.path.dirname(__file__), "..",
+            "Sql snippets",
+            "supabase_trip_trailer_plate_backfill.sql",
+        )
+        with open(migration_path, encoding="utf-8") as migration_file:
+            migration = migration_file.read()
+
+        self.assertIn("upper(btrim(trailer.plate_number)) = upper(btrim(", migration)
+        self.assertIn("coalesce(nullif(trip.trailer_plate_no, ''), trip.plate_no)", migration)
+        self.assertIn("stage.candidate_count = 1", migration)
+        self.assertIn("trailer_review_required = false", migration)
+        self.assertIn("'NO REGISTRY MATCH'", migration)
 
     def test_truck_trailer_migration_preserves_trucks_and_flags_unknown_trailers(self):
         migration_path = os.path.join(
@@ -1735,7 +1820,7 @@ class PayrollCalculationTests(unittest.TestCase):
             app_js,
         )
         self.assertIn('if (page === "trips") return renderDispatchWorkflow();', app_js)
-        self.assertIn('tailwind.generated.css?v=driver-route-summary-3', index_html)
+        self.assertIn('tailwind.generated.css?v=driver-route-summary-4', index_html)
         self.assertIn('app.js?v=driver-route-summary-6', index_html)
         self.assertIn("dispatch-historical-records", app_js)
         self.assertIn("Scroll horizontally to review all trip fields.", app_js)
@@ -5445,7 +5530,7 @@ class FleetManagerTests(unittest.TestCase):
         index_page = client.get("/static/index.html")
         self.assertEqual(index_page.status_code, 200)
         self.assertIn(b'id="app-loading-screen"', index_page.data)
-        self.assertIn(b"tailwind.generated.css?v=driver-route-summary-3", index_page.data)
+        self.assertIn(b"tailwind.generated.css?v=driver-route-summary-4", index_page.data)
         self.assertIn(b"app.js?v=driver-route-summary-6", index_page.data)
         index_page.close()
 

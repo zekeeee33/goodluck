@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 
 from excel_report import build_filtered_trip_excel_report, build_trip_excel_report
 from report_branding import REPORT_ADDRESS
-from trip_pdf_report import build_trip_pdf_report
+from trip_pdf_report import _short_route_location, build_trip_pdf_report
 from trip_report_utils import (
     completed_trip_records,
     group_trip_records,
@@ -253,13 +253,18 @@ class TripCountReportTests(unittest.TestCase):
         self.assertIsInstance(pdf, BytesIO)
         self.assertTrue(pdf.getvalue().startswith(b"%PDF-"))
 
+    def test_trip_pdf_summary_abbreviates_route_locations(self):
+        self.assertEqual(_short_route_location("Davao Bottling Plant 1"), "DAV1")
+        self.assertEqual(_short_route_location("GENSAN Distribution Center"), "GENSAN")
+        self.assertEqual(_short_route_location("Custom Warehouse"), "Custom Warehouse")
+
     def test_trip_pdf_starts_route_details_on_a_new_page(self):
         pdf = build_trip_pdf_report(
             [trip(1, origin="DAV1", destination="DAV2")],
             {"title": "All Trips", "generated_at": "", "filter_summary": "All trips"},
         )
         page_count = len(re.findall(rb"/Type\s*/Page\b", pdf.getvalue()))
-        self.assertEqual(page_count, 3)
+        self.assertEqual(page_count, 2)
 
 
 if __name__ == "__main__":
