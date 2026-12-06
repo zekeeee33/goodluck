@@ -1369,20 +1369,22 @@ def build_payroll_excel_report(
 
     trip_headers = [
         "Date", "Driver Name", "ISM Number", "Origin", "Destination",
-        "Driver Trip Allowance", "Truck Hauling Rate", "Review",
+        "Trailer Capacity", "Trip Type", "Driver Trip Allowance",
+        "Truck Hauling Rate", "Review",
     ]
     trip_fields = [
         "payroll_date", "driver_name", "ism_no", "origin", "destination",
-        "rate", "truck_route_rate", "issue",
+        "pallet_capacity", "trip_classification", "driver_allowance",
+        "truck_route_rate", "issue",
     ]
     trip_rows = [[
-        Decimal(str(trip[field])) if field in {"rate", "truck_route_rate"} and trip.get(field) is not None
+        Decimal(str(trip[field])) if field in {"driver_allowance", "truck_route_rate"} and trip.get(field) is not None
         else trip.get(field)
         for field in trip_fields
     ] for trip in trips]
     trip_sheet = workbook.create_sheet("Trip Details")
     write_title(trip_sheet, "Payroll Trip Details", len(trip_headers))
-    write_table(trip_sheet, 5, trip_headers, trip_rows, {6, 7})
+    write_table(trip_sheet, 5, trip_headers, trip_rows, {8, 9})
 
     related_driver_ids = {str(driver.get("driver_id")) for driver in summary_drivers}
     name_by_driver_id = {
@@ -1503,21 +1505,21 @@ def build_payroll_excel_report(
             driver_sheet.row_dimensions[row].height = 18
 
         title_cell = driver_sheet.cell(row=1, column=1, value="EMPLOYEE PAYSLIP")
-        driver_sheet.merge_cells("A1:F1")
+        driver_sheet.merge_cells("A1:H1")
         title_cell.font = Font(name="Aptos Display", size=18, bold=True, color="FFFFFF")
         title_cell.fill = title_fill
         title_cell.alignment = Alignment(vertical="center")
         driver_sheet.row_dimensions[1].height = 34
-        driver_sheet.merge_cells("A2:F2")
+        driver_sheet.merge_cells("A2:H2")
         company_cell = driver_sheet.cell(
             row=2, column=1, value="Good Luck Forwarding Systems Inc."
         )
         company_cell.font = Font(size=10, bold=True, color="334155")
         company_cell.alignment = Alignment(vertical="center")
-        driver_sheet.merge_cells("A3:F3")
+        driver_sheet.merge_cells("A3:H3")
         period_cell = driver_sheet.cell(row=3, column=1, value=period)
         period_cell.font = Font(size=9, color="64748B")
-        driver_sheet.merge_cells("A4:F4")
+        driver_sheet.merge_cells("A4:H4")
         filters_cell = driver_sheet.cell(row=4, column=1, value=filter_summary)
         filters_cell.font = Font(size=8, italic=True, color="64748B")
 
@@ -1532,9 +1534,10 @@ def build_payroll_excel_report(
             trip for trip in trips
             if (trip.get("driver_key") or f"id:{trip.get('driver_id')}") == driver_key
         ]
-        payslip_section(10, "EARNINGS BREAKDOWN", 1, 6)
+        payslip_section(10, "EARNINGS BREAKDOWN", 1, 8)
         earnings_headers = [
-            "Date", "ISM Number", "Origin", "Destination", "Trip Rate", "Review",
+            "Date", "ISM Number", "Origin", "Destination", "Capacity",
+            "Trip Type", "Driver Allowance", "Review",
         ]
         for column, header in enumerate(earnings_headers, start=1):
             cell = driver_sheet.cell(row=11, column=column, value=header)
@@ -1548,7 +1551,13 @@ def build_payroll_excel_report(
                 trip.get("ism_no"),
                 trip.get("origin"),
                 trip.get("destination"),
-                Decimal(str(trip["rate"])) if trip.get("rate") is not None else None,
+                (
+                    f"{trip['pallet_capacity']} pallets"
+                    if trip.get("pallet_capacity") is not None else "Review required"
+                ),
+                str(trip.get("trip_classification") or "Review required").title(),
+                Decimal(str(trip["driver_allowance"]))
+                if trip.get("driver_allowance") is not None else None,
                 trip.get("issue") or ("Eligible" if trip.get("eligible") else "Needs review"),
             ]
             for column, value in enumerate(values, start=1):
@@ -1558,18 +1567,18 @@ def build_payroll_excel_report(
                 cell.font = Font(size=8, color="0F172A")
                 cell.alignment = Alignment(
                     vertical="center",
-                    horizontal="right" if column == 5 else "left",
-                    wrap_text=column == 6,
+                    horizontal="right" if column == 7 else "left",
+                    wrap_text=column in {4, 8},
                 )
                 if row_index % 2 == 0:
                     cell.fill = alternate_fill
-                if column == 5 and value is not None:
+                if column == 7 and value is not None:
                     cell.number_format = currency_format
                 if column == 1 and isinstance(value, date):
                     cell.number_format = "yyyy-mm-dd"
             driver_sheet.row_dimensions[row_index].height = 18
         if not driver_trips:
-            driver_sheet.merge_cells("A12:F12")
+            driver_sheet.merge_cells("A12:H12")
             empty_cell = driver_sheet.cell(
                 row=12, column=1, value="No trip line items match the selected filters."
             )
@@ -1706,7 +1715,7 @@ def build_payroll_excel_report(
             empty_cell.font = Font(size=8, italic=True, color="64748B")
 
         final_row = driver_sheet.max_row
-        driver_sheet.print_area = f"A1:F{final_row}"
+        driver_sheet.print_area = f"A1:H{final_row}"
         driver_sheet.sheet_properties.pageSetUpPr.autoPageBreaks = False
 
     add_excel_report_branding(workbook)

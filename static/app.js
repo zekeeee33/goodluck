@@ -13,6 +13,7 @@ const TITLES = {
   "trip-records": "Trip Records",
   "completed-trips": "Completed Trips",
   payroll: "Payroll",
+  "cash-advance-records": "Cash Advance Records",
   "generated-payroll": "Generated Payroll",
   revenue: "Revenue & hauling performance",
   settings: "Settings",
@@ -181,6 +182,12 @@ const RESOURCE_CONFIG = {
       { name: "driver_id", label: "Driver", type: "driver", required: true },
       { name: "origin", label: "Origin", type: "origin", required: true },
       { name: "destination", label: "Destination", type: "destination", required: true },
+      {
+        name: "trip_classification",
+        label: "Trip type",
+        type: "select",
+        options: [["short", "Short trip"], ["long", "Long trip"]],
+      },
       { name: "fuel_allocation", label: "Fuel Allocation (₱)", type: "fuel_allocation", min: 0, step: "0.01" },
       { name: "actual_fuel_expense", label: "Actual Fuel Expense", type: "currency", min: 0, step: "0.01", placeholder: "0.00" },
       { name: "invoice_image", label: "Fuel Invoice / Receipt", type: "file", accept: "image/jpeg,image/png,image/webp", capture: "environment" },
@@ -200,6 +207,8 @@ const RESOURCE_CONFIG = {
       ["truck_plate_number", "TRUCK PLATE"],
       ["trailer_plate_number", "TRAILER PLATE"],
       ["pallet_capacity", "PALLET CAPACITY", displayPalletCapacity],
+      ["trip_classification", "TRIP TYPE", (value) => value ? capitalize(value) : "Review required"],
+      ["driver_allowance", "DRIVER ALLOWANCE", (value) => value != null ? formatCurrency(value) : "Review required"],
       ["truck_route_rate", "TRIP RATE", displayTruckRate],
       ["fuel_allocation", "FUEL ALLOCATION", (value) => value != null ? formatCurrency(value) : "—"],
       ["actual_fuel_expense", "ACTUAL FUEL", (value, row) => value != null ? formatCurrency(value) : (row.actual_expense != null ? formatCurrency(row.actual_expense) : "—")],
@@ -258,6 +267,13 @@ const state = {
   payroll: null,
   payrollKey: "",
   payrollRequestedKey: "",
+  cashAdvances: {
+    records: [],
+    loading: false,
+    loaded: false,
+    error: "",
+    filters: { driver_id: "", date_from: "", date_to: "", search: "" },
+  },
   generatedPayroll: {
     reports: [],
     page: 1,
@@ -1475,7 +1491,7 @@ function tripRouteRate(form) {
   );
   const trailer = (state.data.trailers || []).find((item) => String(item.id) === String(trailerId));
   const capacity = Number(trailer?.pallet_capacity);
-  const rateRecord = route && [36, 46].includes(capacity)
+  const rateRecord = route && [50, 46, 36].includes(capacity)
     ? (state.data.truck_route_rates || []).find((item) =>
     item.active !== false && (item.route_id != null
         ? String(item.route_id) === String(route.id) && Number(item.pallet_capacity) === capacity
@@ -1485,7 +1501,7 @@ function tripRouteRate(form) {
     : null;
   return {
     route,
-    capacity: [36, 46].includes(capacity) ? capacity : null,
+    capacity: [50, 46, 36].includes(capacity) ? capacity : null,
     rate: rateRecord?.hauling_rate ?? null,
     configured: Boolean(route && rateRecord && rateRecord.hauling_rate !== null
       && rateRecord.hauling_rate !== undefined),
@@ -1712,6 +1728,8 @@ const TRIP_HISTORY_FIELDS = [
   ["route_number", "Route No."],
   ["route_pair", "Route pair"],
   ["pallet_capacity", "Pallet capacity"],
+  ["trip_classification", "Trip type"],
+  ["driver_allowance", "Driver allowance"],
   ["truck_route_rate", "Truck hauling rate"],
   ["trip_rate_review_required", "Rate review required"],
   ["manifest_object_path", "Load manifest image"],
@@ -6123,7 +6141,9 @@ function renderPayroll() {
     ["ism_no", "ISM Number"],
     ["origin", "Origin"],
     ["destination", "Destination"],
-    ["rate", "Trip Rate", (value) => value == null ? "Unconfigured Route" : formatCurrency(value)],
+    ["pallet_capacity", "Trailer Capacity", (value) => value == null ? "Review required" : `${formatNumber(value)} pallets`],
+    ["trip_classification", "Trip Type", (value) => value ? capitalize(value) : "Review required"],
+    ["driver_allowance", "Driver Allowance", (value) => value == null ? "Not payable" : formatCurrency(value)],
     ["truck_route_rate", "Truck Hauling Rate", displayTruckRate],
     ["issue", "Review"],
   ];
@@ -6262,6 +6282,79 @@ function renderPayroll() {
     </section>`;
 }
 
+function cashAdvanceRows() {
+  const { driver_id: driverId, date_from: dateFrom, date_to: dateTo, search } =
+    state.cashAdvances.filters;
+  const query = search.trim().toLocaleLowerCase();
+  return state.cashAdvances.records.filter((record) => {
+    if (driverId && String(record.driver_id) !== driverId) return false;
+    if (dateFrom && String(record.advance_date || "") < dateFrom) return false;
+    if (dateTo && String(record.advance_date || "") > dateTo) return false;
+    if (query && ![
+      record.driver_name,
+      record.reference,
+      record.remarks,
+      record.advance_date,
+      record.amount,
+    ].some((value) => String(value || "").toLocaleLowerCase().includes(query))) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function renderCashAdvanceRecords() {
+  const records = cashAdvanceRows();
+  const filters = state.cashAdvances.filters;
+  return `<div class="payroll-page">
+    ${header("CASH ADVANCES", "Cash Advance Records", "Find and review cash advances recorded through payroll.")}
+    <section class="panel payroll-period-bar">
+      <form class="payroll-toolbar" id="cash-advance-record-filter-form">
+        <label class="form-field"><span>Driver</span><select name="driver_id">
+          ${payrollOptionMarkup(state.data.drivers, filters.driver_id, "id", "driver", "name")}
+        </select></label>
+        <label class="form-field"><span>Date from</span><input name="date_from" type="date" value="${escapeHtml(filters.date_from)}" /></label>
+        <label class="form-field"><span>Date to</span><input name="date_to" type="date" value="${escapeHtml(filters.date_to)}" /></label>
+        <label class="form-field"><span>Search reference, note, driver, amount</span><input name="search" type="search" value="${escapeHtml(filters.search)}" placeholder="Enter search text" /></label>
+        <button class="button button-primary" type="submit">Find records</button>
+        <button class="button button-secondary" type="button" data-action="cash-advance-records-reset">Clear</button>
+      </form>
+    </section>
+    ${state.cashAdvances.error ? `<section class="error-card" role="alert"><p>${escapeHtml(state.cashAdvances.error)}</p><button class="button button-primary" type="button" data-action="cash-advance-records-retry">Retry</button></section>` : ""}
+    ${state.cashAdvances.loading ? '<p class="loading-card">Loading cash advance records…</p>' : ""}
+    <section class="panel records-panel">
+      <div class="panel-heading"><div><p class="eyebrow">CASH ADVANCE LEDGER</p><h2>Recorded advances</h2></div><span class="record-count">${formatNumber(records.length)} of ${formatNumber(state.cashAdvances.records.length)} records</span></div>
+      ${tableMarkup(records, [
+        ["advance_date", "Date"],
+        ["driver_name", "Driver"],
+        ["amount", "Amount (₱)", formatCurrency],
+        ["reference", "Reference"],
+        ["remarks", "Note"],
+        ["payroll_period_id", "Payroll period"],
+        ["created_at", "Entered"],
+      ], null, { empty: state.cashAdvances.records.length ? "No advances match these filters" : "No cash advance records have been entered" })}
+    </section>
+  </div>`;
+}
+
+async function loadCashAdvanceRecords(force = false) {
+  const advances = state.cashAdvances;
+  if (advances.loading || (advances.loaded && !force)) return;
+  advances.loading = true;
+  advances.error = "";
+  if (state.page === "cash-advance-records") render();
+  try {
+    const result = await api("/api/payroll/cash-advances");
+    advances.records = result.records || [];
+    advances.loaded = true;
+  } catch (error) {
+    advances.error = error.message || "Could not load cash advance records.";
+  } finally {
+    advances.loading = false;
+    if (state.page === "cash-advance-records") render();
+  }
+}
+
 async function loadGeneratedPayroll() {
   const generated = state.generatedPayroll;
   generated.controller?.abort();
@@ -6363,17 +6456,25 @@ function settingsSectionNavigation() {
 
 function renderFinancialSettings() {
   const settings = state.settings.data;
-  const payRate = (routeClass) => settings.driver_pay_rates.find(
-    (row) => row.route_class === routeClass,
+  const latestRateUpdate = settings.driver_pay_rate_history?.[0];
+  const payRate = (capacity, routeClass) => settings.driver_pay_rates.find(
+    (row) => Number(row.pallet_capacity) === capacity
+      && row.route_class === routeClass,
   )?.allowance ?? "";
   const routes = settings.truck_routes;
   return `
     <section class="panel settings-group">
       <div class="panel-heading"><div><p class="eyebrow">DRIVER PAY</p><h2>Per-trip driver allowances</h2>
-        <p class="page-description">These allowances are used for new and draft payroll calculations. Reviewed and finalized payroll snapshots remain unchanged.</p></div></div>
+        <p class="page-description">These Philippine-peso allowances are selected by trailer capacity and trip length. Draft payroll recalculates with current settings; reviewed and finalized payroll snapshots remain unchanged. Each settings change is recorded with its user and effective date.</p></div></div>
+      ${latestRateUpdate ? `<p class="page-description settings-rate-audit">Last changed by ${escapeHtml(latestRateUpdate.actor_email || latestRateUpdate.actor_id || "unknown user")} · effective ${escapeHtml(latestRateUpdate.effective_date || "date not recorded")}</p>` : ""}
       <form class="settings-payroll-rates-form settings-pay-form">
-        <label class="form-field"><span>Short-route allowance (₱)</span><input name="short" type="number" min="0" step="0.01" value="${escapeHtml(payRate("short"))}" required /></label>
-        <label class="form-field"><span>Long-route allowance (₱)</span><input name="long" type="number" min="0" step="0.01" value="${escapeHtml(payRate("long"))}" required /></label>
+        <div class="table-wrap settings-table-wrap"><table class="settings-rate-table">
+          <thead><tr><th>Trailer capacity</th><th>Short trip (₱)</th><th>Long trip (₱)</th></tr></thead>
+          <tbody>${[50, 46, 36].map((capacity) => `<tr>
+            <th scope="row">${capacity} pallets</th>
+            ${["short", "long"].map((routeClass) => `<td><label class="sr-only" for="driver-allowance-${capacity}-${routeClass}">${capacity}-pallet ${routeClass}-trip allowance in Philippine pesos</label><input id="driver-allowance-${capacity}-${routeClass}" name="${capacity}_${routeClass}" type="number" min="0" step="0.01" value="${escapeHtml(payRate(capacity, routeClass))}" required /></td>`).join("")}
+          </tr>`).join("")}</tbody>
+        </table></div>
         <button class="button button-primary" type="submit">Save driver allowances</button>
       </form>
     </section>
@@ -6496,7 +6597,14 @@ async function submitSettingsForm(form) {
     ? null
     : form.elements.namedItem("active").checked;
   const payload = formType === "driver-pay-rates"
-    ? { short: formData.get("short"), long: formData.get("long") }
+    ? Object.fromEntries(
+      [50, 46, 36].flatMap((capacity) =>
+        ["short", "long"].map((routeClass) => [
+          `${capacity}_${routeClass}`,
+          formData.get(`${capacity}_${routeClass}`),
+        ]),
+      ),
+    )
     : formType === "truck-rate"
       ? {
       hauling_rate: formData.get("hauling_rate"),
@@ -6629,6 +6737,7 @@ function render() {
     view.innerHTML = state.page === "dashboard"
       ? renderDashboard()
       : state.page === "payroll" ? renderPayroll()
+        : state.page === "cash-advance-records" ? renderCashAdvanceRecords()
         : state.page === "generated-payroll" ? renderGeneratedPayroll()
         : state.page === "revenue" ? revenueDashboardMarkup(state.revenue.report)
             : state.page === "trip-reports" ? renderTripReports()
@@ -6660,6 +6769,13 @@ function render() {
     && state.completedTrips.requestedKey !== completedTripFilterKey()
   ) {
     loadCompletedTrips();
+  }
+  if (
+    state.page === "cash-advance-records"
+    && !state.cashAdvances.loading
+    && !state.cashAdvances.loaded
+  ) {
+    loadCashAdvanceRecords();
   }
   view.querySelectorAll('form[data-form="trips"]:not(.trip-wizard-form), .trip-edit-form').forEach((form) => {
     refreshTripDestinationOptions(form);
@@ -6934,7 +7050,9 @@ function openTripDetails(tripId) {
     ["Driver", trip.driver_name],
     ["Route No.", trip.route_number],
     ["Route Pair", trip.route_pair],
-    ["Pallet Capacity", trip.pallet_capacity ? `${trip.pallet_capacity} pallets` : "Unknown"],
+    ["Pallet Capacity", trip.pallet_capacity ? `${trip.pallet_capacity} pallets` : "Review required"],
+    ["Trip Type", trip.trip_classification ? capitalize(trip.trip_classification) : "Review required"],
+    ["Driver Allowance", trip.driver_allowance == null ? "Review required" : formatCurrency(trip.driver_allowance)],
     ["Truck Hauling Rate", trip.truck_route_rate == null ? "Rate not configured" : formatCurrency(trip.truck_route_rate)],
     ["Rate review", trip.trip_rate_review_required ? "Required" : "Not required"],
     ["Load", trip.load_details],
@@ -7443,6 +7561,9 @@ async function submitPayrollForm(form) {
       values.start_date = state.payrollPeriod.start_date;
       values.end_date = state.payrollPeriod.end_date;
       await api("/api/payroll/cash-advances", { method: "POST", body: JSON.stringify(values) });
+      state.cashAdvances.loaded = false;
+      state.cashAdvances.records = [];
+      state.cashAdvances.error = "";
       showToast("Cash advance recorded.");
     } else if (form.id === "overdraft-form") {
       values.driver_id = Number(values.driver_id);
@@ -7712,6 +7833,29 @@ async function exportFuelLogs() {
 }
 
 view.addEventListener("submit", (event) => {
+  const cashAdvanceFilters = event.target.closest(
+    "#cash-advance-record-filter-form",
+  );
+  if (cashAdvanceFilters) {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(cashAdvanceFilters).entries());
+    state.cashAdvances.filters = {
+      driver_id: String(values.driver_id || ""),
+      date_from: String(values.date_from || ""),
+      date_to: String(values.date_to || ""),
+      search: String(values.search || "").trim(),
+    };
+    if (
+      state.cashAdvances.filters.date_from
+      && state.cashAdvances.filters.date_to
+      && state.cashAdvances.filters.date_from > state.cashAdvances.filters.date_to
+    ) {
+      showToast("Date from must be on or before date to.", "error");
+      return;
+    }
+    render();
+    return;
+  }
   const settingsForm = event.target.closest(
     ".settings-payroll-rates-form, .settings-route-rate-form, .settings-route-form",
   );
@@ -8012,6 +8156,20 @@ view.addEventListener("click", async (event) => {
   if (button.dataset.action === "settings-retry") {
     state.settings.error = "";
     loadSettings(true);
+    return;
+  }
+  if (button.dataset.action === "cash-advance-records-reset") {
+    state.cashAdvances.filters = {
+      driver_id: "",
+      date_from: "",
+      date_to: "",
+      search: "",
+    };
+    render();
+    return;
+  }
+  if (button.dataset.action === "cash-advance-records-retry") {
+    loadCashAdvanceRecords(true);
     return;
   }
   if (button.dataset.action === "completed-trip-add") {

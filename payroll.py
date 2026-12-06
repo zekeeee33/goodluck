@@ -40,6 +40,33 @@ def trip_rate(
     return None
 
 
+def trip_classification(origin: str | None, destination: str | None) -> str | None:
+    origin_code = canonical_warehouse_code(origin)
+    destination_code = canonical_warehouse_code(destination)
+    if not origin_code or not destination_code:
+        return None
+    route = frozenset((origin_code, destination_code))
+    if route in SHORT_ROUTES:
+        return "short"
+    if route in LONG_ROUTES:
+        return "long"
+    return None
+
+
+def trip_allowance(
+    pallet_capacity: Any,
+    classification: str | None,
+    allowances: dict[tuple[int, str], Decimal],
+) -> Decimal | None:
+    try:
+        capacity = int(pallet_capacity)
+    except (TypeError, ValueError):
+        return None
+    if classification not in {"short", "long"}:
+        return None
+    return allowances.get((capacity, classification))
+
+
 def period_date(value: Any, field: str) -> date:
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a valid date")
@@ -139,6 +166,25 @@ class PayrollService:
     def _trip_date(trip: dict[str, Any]) -> str | None:
         return trip.get("shipment_date") or trip.get("trip_date") or trip.get("record_date")
 
+    def cash_advance_records(self) -> list[dict[str, Any]]:
+        drivers_by_id = {
+            str(driver["id"]): driver.get("name")
+            for driver in self.manager.list_drivers()
+        }
+        records = self._rows("cash_advances")
+        for record in records:
+            record["driver_name"] = drivers_by_id.get(
+                str(record.get("driver_id")), "Unknown driver"
+            )
+        return sorted(
+            records,
+            key=lambda record: (
+                str(record.get("advance_date") or ""),
+                str(record.get("id") or ""),
+            ),
+            reverse=True,
+        )
+
     def report(self, start_date: str, end_date: str) -> dict[str, Any]:
         start = period_date(start_date, "Start date")
         end = period_date(end_date, "End date")
@@ -166,14 +212,19 @@ class PayrollService:
 
         allowance_rows = self.manager.list_driver_pay_rates()
         allowances = {
-            str(row["route_class"]): Decimal(str(row["allowance"]))
+            (int(row["pallet_capacity"]), str(row["route_class"])):
+                Decimal(str(row["allowance"]))
             for row in allowance_rows
             if row.get("route_class") in {"short", "long"}
+            and row.get("pallet_capacity") is not None
         }
-        if set(allowances) != {"short", "long"}:
+        is_saved_period = bool(
+            period and period.get("status") in {"reviewed", "finalized"}
+        )
+        if not is_saved_period and len(allowances) != 6:
             raise FleetManagementError(
                 "Driver trip allowances are not configured. Apply "
-                "supabase_settings_migration.sql in Supabase."
+                "supabase_driver_allowance_matrix_migration.sql in Supabase."
             )
 
         advances = self._rows(
@@ -268,7 +319,7 @@ class PayrollService:
                 (drivers_by_id.get(str(driver_id)) or {}).get("name")
                 if driver_id is not None else None
             ) or reference_trip.get("driver_name") or reference_trip.get("name") or "Unassigned driver"
-            rate = trip_rate(reference_trip.get("origin"), reference_trip.get("destination"), allowances)
+            classification = reference_trip.get("trip_classification")
             rows.append(
                 {
                     **reference_trip,
@@ -278,6 +329,9 @@ class PayrollService:
                     "driver_key": driver_key,
                     "payroll_date": self._trip_date(reference_trip),
                     "driver_name": ref_driver_name,
+                    "pallet_capacity": reference_trip.get("pallet_capacity"),
+                    "trip_classification": classification,
+                    "driver_allowance": None,
                     "rate": None,
                     "eligible": False,
                     "issue": "REFERENCE ONLY – NOT PAYABLE",
@@ -295,6 +349,8 @@ class PayrollService:
                 row.setdefault("driver_name", trip.get("driver_name"))
                 row.setdefault("payroll_date", trip.get("trip_date"))
                 row["rate"] = trip.get("rate")
+                row["driver_allowance"] = trip.get("rate")
+                row["trip_classification"] = trip.get("trip_classification")
                 row["driver_key"] = (
                     f"id:{row['driver_id']}" if row.get("driver_id")
                     else f"name:{' '.join(str(row.get('driver_name') or 'Unassigned driver').split()).casefold()}"
@@ -318,12 +374,18 @@ class PayrollService:
                 f"id:{driver_id}" if driver_id
                 else f"name:{' '.join(str(driver_name or 'Unassigned driver').split()).casefold()}"
             )
-            rate = trip_rate(trip.get("origin"), trip.get("destination"), allowances)
+            classification = trip.get("trip_classification")
+            capacity = trip.get("pallet_capacity")
+            rate = trip_allowance(capacity, classification, allowances)
             issue = None
             if not trip.get("origin") or not trip.get("destination"):
                 issue = "Missing origin or destination"
+            elif capacity is None:
+                issue = "Missing trailer pallet capacity"
+            elif classification not in {"short", "long"}:
+                issue = "Missing short/long trip classification"
             elif rate is None:
-                issue = "Unconfigured Route"
+                issue = "No allowance configured for this capacity and trip type"
             elif trip_id in finalized_trip_ids:
                 issue = "Already included in a finalized payroll"
             row = {
@@ -333,6 +395,8 @@ class PayrollService:
                 "driver_key": driver_key,
                 "payroll_date": trip.get("payroll_date"),
                 "driver_name": driver_name or "Unassigned driver",
+                "trip_classification": classification,
+                "driver_allowance": str(rate) if rate is not None else None,
                 "rate": str(rate) if rate is not None else None,
                 "eligible": issue is None,
                 "issue": issue,
@@ -474,6 +538,9 @@ class PayrollService:
                 "origin": trip["origin"],
                 "destination": trip["destination"],
                 "rate": trip["rate"],
+                "pallet_capacity": trip["pallet_capacity"],
+                "trip_classification": trip["trip_classification"],
+                "driver_allowance": trip["driver_allowance"],
                 "truck_route_rate": trip.get("truck_route_rate"),
             }
             for trip in current["trips"]

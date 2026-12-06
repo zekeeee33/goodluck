@@ -40,6 +40,16 @@ by default, and remembers the selected theme in the browser.
 8. In Supabase **Authentication → Users**, invite or create each authorized
    user's email/password account. Public sign-up is not enabled by this app.
 
+After applying the existing settings and payroll migrations, run
+[`supabase_driver_allowance_matrix_migration.sql`](./Sql%20snippets/supabase_driver_allowance_matrix_migration.sql).
+It expands driver allowances to the six combinations of 50-, 46-, and 36-pallet
+trailers and short/long trips, records each settings update with its user and
+effective date, and adds editable trip-type and capacity snapshots to payroll
+items. Known routes are initially classified using the existing route rules;
+the trip type can be corrected in trip details. Trips without a supported
+classification or trailer capacity are flagged and excluded from allowance
+totals until corrected.
+
 ## Private completed trips
 
 After creating and verifying one of the authorized admin users

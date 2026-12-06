@@ -925,6 +925,7 @@ class FleetManager:
         fuel_invoice_object_path: Optional[str] = None,
         create_fuel_log: bool = False,
         completed_trip_id: Optional[int] = None,
+        trip_classification: Optional[str] = None,
     ) -> Dict[str, Any]:
         if not self._exists("vehicles", vehicle_id):
             raise TripRateValidationError(f"Truck {vehicle_id} not found")
@@ -942,6 +943,11 @@ class FleetManager:
             if require_truck_rate
             else None
         )
+        from payroll import trip_classification as classify_route
+
+        classification = trip_classification or classify_route(origin, destination)
+        if classification is not None and classification not in {"short", "long"}:
+            raise FleetManagementError("Trip type must be short or long.")
         owner = self._normalize_owner(created_by)
         trip = self._insert(
             "trips",
@@ -966,6 +972,7 @@ class FleetManager:
                 "time_out": time_out or None,
                 "origin": origin.strip() if origin else None,
                 "destination": destination.strip() if destination else None,
+                "trip_classification": classification,
                 "load_details": load_details.strip() if load_details else None,
                 "trip_fuel": trip_fuel.strip() if trip_fuel else None,
                 "route_id": route_snapshot["route_id"] if route_snapshot else None,
@@ -1065,6 +1072,23 @@ class FleetManager:
             row["fuel_remarks"] = fl.get("remarks")
             row["fuel_invoice_object_path"] = fl.get("invoice_object_path")
 
+        from payroll import trip_allowance
+
+        classification = row.get("trip_classification")
+        rate_map = {
+            (int(rate["pallet_capacity"]), str(rate["route_class"])): Decimal(
+                str(rate["allowance"])
+            )
+            for rate in self.list_driver_pay_rates()
+            if rate.get("pallet_capacity") is not None
+            and rate.get("route_class") in {"short", "long"}
+        }
+        allowance = trip_allowance(
+            row.get("pallet_capacity"), classification, rate_map
+        )
+        row["driver_allowance"] = (
+            format(allowance, ".2f") if allowance is not None else None
+        )
         return row
 
     @staticmethod
@@ -1173,6 +1197,7 @@ class FleetManager:
             "time_out",
             "origin",
             "destination",
+            "trip_classification",
             "vehicle_id",
             "driver_id",
             "load_details",
@@ -1196,6 +1221,8 @@ class FleetManager:
         current_trip = self.get_trip(trip_id, user_id)
         normalized_values = dict(current_trip)
         normalized_values.update({k: v for k, v in values.items() if k in editable_fields})
+        if normalized_values.get("trip_classification") not in (None, "short", "long"):
+            raise FleetManagementError("Trip type must be short or long.")
         if "truck_id" in values and values.get("truck_id") is not None:
             normalized_values["truck_id"] = values["truck_id"]
         if "vehicle_id" in values and values.get("vehicle_id") is not None:
@@ -1237,11 +1264,27 @@ class FleetManager:
 
         route_origin = normalized_values.get("origin")
         route_destination = normalized_values.get("destination")
-        rate_determining_fields_changed = (
+        route_changed = (
             canonical_warehouse_code(current_trip.get("origin"))
             != canonical_warehouse_code(route_origin)
             or canonical_warehouse_code(current_trip.get("destination"))
             != canonical_warehouse_code(route_destination)
+        )
+        if (
+            route_changed
+            and (
+                "trip_classification" not in values
+                or values.get("trip_classification")
+                == current_trip.get("trip_classification")
+            )
+        ):
+            from payroll import trip_classification as classify_route
+
+            normalized_values["trip_classification"] = classify_route(
+                route_origin, route_destination
+            )
+        rate_determining_fields_changed = (
+            route_changed
             or str(current_trip.get("trailer_id") or "")
             != str(normalized_values.get("trailer_id") or "")
         )
@@ -1366,6 +1409,24 @@ class FleetManager:
             filters=date_filters,
         )
         filtered = rows if user_id is None else self._filter_owned_rows(rows, user_id)
+        from payroll import trip_allowance
+
+        rate_map = {
+            (int(rate["pallet_capacity"]), str(rate["route_class"])): Decimal(
+                str(rate["allowance"])
+            )
+            for rate in self.list_driver_pay_rates()
+            if rate.get("pallet_capacity") is not None
+            and rate.get("route_class") in {"short", "long"}
+        }
+        for row in filtered:
+            classification = row.get("trip_classification")
+            allowance = trip_allowance(
+                row.get("pallet_capacity"), classification, rate_map
+            )
+            row["driver_allowance"] = (
+                format(allowance, ".2f") if allowance is not None else None
+            )
         if include_fuel and filtered:
             fuel_logs = self._select_by_values(
                 "fuel_logs",
@@ -1394,6 +1455,11 @@ class FleetManager:
         from payroll import PayrollService
 
         return PayrollService(self).report(start_date, end_date)
+
+    def list_cash_advance_records(self) -> List[Dict[str, Any]]:
+        from payroll import PayrollService
+
+        return PayrollService(self).cash_advance_records()
 
     def revenue_dashboard(self, filters: Dict[str, Any]) -> Dict[str, Any]:
         response = self._execute(
@@ -1522,24 +1588,31 @@ class FleetManager:
     def list_driver_pay_rates(self) -> List[Dict[str, Any]]:
         return self._list("driver_pay_rates", order=("route_class", "asc"))
 
+    def list_driver_pay_rate_history(self) -> List[Dict[str, Any]]:
+        return self._list(
+            "driver_pay_rate_audit", order=("effective_date", "desc")
+        )[:10]
+
     def update_driver_pay_rates(
-        self, allowances: Dict[str, Any]
+        self,
+        allowances: List[Dict[str, Any]],
+        actor_id: str,
+        actor_email: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        if set(allowances) != {"short", "long"}:
-            raise FleetManagementError("Both short- and long-route allowances are required.")
         response = self._execute(
             self.client.rpc(
                 "update_driver_pay_rates",
                 {
-                    "p_short_allowance": str(allowances["short"]),
-                    "p_long_allowance": str(allowances["long"]),
+                    "p_rates": allowances,
+                    "p_actor_id": actor_id,
+                    "p_actor_email": actor_email,
                 },
             )
         )
         if not response.data:
             raise FleetManagementError(
                 "Driver trip allowances are not configured. Apply "
-                "supabase_settings_migration.sql in Supabase."
+                "supabase_driver_allowance_matrix_migration.sql in Supabase."
             )
         return [dict(row) for row in response.data]
 

@@ -2637,6 +2637,7 @@ def update_trip(trip_id: int) -> Any:
             "time_out": _optional_text(payload, "time_out"),
             "origin": origin,
             "destination": destination,
+            "trip_classification": _optional_text(payload, "trip_classification"),
             "vehicle_id": (
                 _integer(payload, "truck_id" if payload.get("truck_id") not in (None, "") else "vehicle_id")
                 if payload.get("truck_id", payload.get("vehicle_id")) not in (None, "")
@@ -3361,6 +3362,15 @@ def payroll_report() -> Any:
         return _json_error(str(exc), 400)
 
 
+@app.route("/api/payroll/cash-advances", methods=["GET"])
+def payroll_cash_advance_records() -> Any:
+    try:
+        return jsonify({"records": get_manager().list_cash_advance_records()})
+    except FleetManagementError as exc:
+        logger.warning("Could not load cash advance records: %s", exc)
+        return _json_error(str(exc), 503)
+
+
 def _payroll_export_data(
     report: dict[str, Any],
     filters: dict[str, str],
@@ -3599,6 +3609,7 @@ def settings_data() -> Any:
         manager = get_manager()
         return jsonify({
             "driver_pay_rates": manager.list_driver_pay_rates(),
+            "driver_pay_rate_history": manager.list_driver_pay_rate_history(),
             "truck_routes": manager.list_truck_routes(),
             "truck_route_rates": manager.list_truck_route_rates(),
         })
@@ -3614,16 +3625,32 @@ def update_driver_pay_rates() -> Any:
         return error
     try:
         payload = _body()
-        if set(payload) != {"short", "long"}:
-            raise ValueError("Provide both short- and long-route allowances.")
-        allowances = {
-            route_class: _settings_amount(
-                payload[route_class],
-                f"{route_class.title()}-route allowance",
-            )
-            for route_class in ("short", "long")
+        capacities = (50, 46, 36)
+        route_classes = ("short", "long")
+        expected_fields = {
+            f"{capacity}_{route_class}"
+            for capacity in capacities
+            for route_class in route_classes
         }
-        rates = get_manager().update_driver_pay_rates(allowances)
+        if set(payload) != expected_fields:
+            raise ValueError("Provide all six trailer-capacity and trip-length allowances.")
+        allowances = [
+            {
+                "pallet_capacity": capacity,
+                "route_class": route_class,
+                "allowance": _settings_amount(
+                    payload[f"{capacity}_{route_class}"],
+                    f"{capacity}-pallet {route_class}-trip allowance",
+                ),
+            }
+            for capacity in capacities
+            for route_class in route_classes
+        ]
+        rates = get_manager().update_driver_pay_rates(
+            allowances,
+            str(g.current_user["id"]),
+            g.current_user.get("email"),
+        )
     except ValueError as exc:
         return _json_error(str(exc), 400)
     except FleetManagementError as exc:
@@ -4052,6 +4079,7 @@ def _create_record(resource: str, payload: dict[str, Any]) -> dict[str, Any]:
             time_out=_optional_text(payload, "time_out"),
             origin=origin,
             destination=destination,
+            trip_classification=_optional_text(payload, "trip_classification"),
             load_details=_optional_text(payload, "load_details"),
             trip_fuel=_optional_text(payload, "trip_fuel"),
             notes=_optional_text(payload, "notes"),

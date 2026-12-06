@@ -452,9 +452,13 @@ def build_payroll_pdf_report(
         earnings_rows = [[
             cell(trip.get("payroll_date")),
             cell(trip.get("ism_no")),
-            cell(trip.get("origin")),
-            cell(trip.get("destination")),
-            cell(_money(trip.get("rate")), right_style),
+            cell(f"{trip.get('origin') or '—'} to {trip.get('destination') or '—'}"),
+            cell(
+                f"{trip['pallet_capacity']} pallets"
+                if trip.get("pallet_capacity") is not None else "Review required"
+            ),
+            cell(str(trip.get("trip_classification") or "Review required").title()),
+            cell(_money(trip.get("driver_allowance")), right_style),
             cell(trip.get("issue") or ("Eligible" if trip.get("eligible") else "Needs review")),
         ] for trip in driver_trips]
         earnings_heading = Paragraph(
@@ -466,10 +470,11 @@ def build_payroll_pdf_report(
             header_style,
         )
         earnings_headers = [
-            "Date", "ISM Number", "Origin", "Destination", "Trip rate", "Status",
+            "Date", "ISM Number", "Route", "Capacity", "Trip type",
+            "Driver allowance", "Status",
         ]
         earnings_widths = [
-            available_width * weight / 100 for weight in (13, 17, 16, 16, 15, 23)
+            available_width * weight / 100 for weight in (12, 16, 23, 12, 10, 14, 13)
         ]
         story.append(make_table(
             earnings_headers,

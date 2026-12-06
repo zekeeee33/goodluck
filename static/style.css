@@ -602,8 +602,9 @@ h2 { margin-bottom: 0; font-size: 15px; font-weight: 700; letter-spacing: -.3px;
 .settings-content { display: grid; min-width: 0; gap: 18px; }
 .settings-group { min-width: 0; }
 .settings-group .page-description { max-width: 80ch; margin-top: 8px; line-height: 1.5; }
-.settings-pay-form { display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr)) auto; align-items: end; gap: 14px; }
-.settings-pay-form .button { min-height: 42px; }
+.settings-pay-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 14px; }
+.settings-pay-form .settings-table-wrap { grid-column: 1 / -1; width: 100%; }
+.settings-pay-form .button { min-height: 42px; justify-self: end; }
 .settings-table-wrap { max-height: 560px; overscroll-behavior: contain; }
 .settings-rate-table { min-width: 720px; }
 .settings-route-rates-table { min-width: 980px; }
