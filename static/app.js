@@ -5156,6 +5156,7 @@ function renderCompletedTrips() {
     loadDispatchLoadCatalog();
   }
   const trips = state.completedTrips.records;
+  const canEdit = state.data?.user?.role === "administrator";
   const rows = trips.map((trip) => `
     <tr>
       <td>${escapeHtml(trip.ism_no || "—")}</td>
@@ -5178,7 +5179,7 @@ function renderCompletedTrips() {
       <td>${trip.fuel_receipt_url ? `<a href="${escapeHtml(trip.fuel_receipt_url)}" target="_blank" rel="noopener">View image</a>` : "—"}</td>
       <td><span class="completed-trip-actions">
         <button class="button button-secondary button-small" data-action="completed-trip-view" data-id="${escapeHtml(trip.id)}" type="button">View</button>
-        <button class="button button-secondary button-small" data-action="completed-trip-edit" data-id="${escapeHtml(trip.id)}" type="button">Edit</button>
+        ${canEdit ? `<button class="button button-secondary button-small" data-action="completed-trip-edit" data-id="${escapeHtml(trip.id)}" type="button">Edit</button>` : ""}
         <button class="icon-button delete-button" data-action="completed-trip-delete" data-id="${escapeHtml(trip.id)}" type="button" aria-label="Delete trip ${escapeHtml(trip.ism_no || "")}">×</button>
       </span></td>
     </tr>`).join("");
@@ -8209,6 +8210,10 @@ view.addEventListener("click", async (event) => {
     return;
   }
   if (button.dataset.action === "completed-trip-edit") {
+    if (state.data?.user?.role !== "administrator") {
+      showToast("Only administrators can edit completed trips.", "error");
+      return;
+    }
     state.completedTrips.editingId = button.dataset.id;
     const trip = state.completedTrips.records.find(
       (record) => String(record.id) === String(button.dataset.id),

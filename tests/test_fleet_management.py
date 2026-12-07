@@ -269,9 +269,40 @@ class AdminTripRecordsTests(unittest.TestCase):
             "coalesce(nullif(trailer.plate_number, ''), nullif(trip.trailer_plate_no, '')) as trailer_plate",
             migration,
         )
+        self.assertIn(
+            "else coalesce(nullif(btrim(trip.plate_no), ''), truck.plate_number)",
+            migration,
+        )
+        self.assertIn("else null", migration)
         self.assertIn("'pending_arrivals'", migration)
         self.assertIn("'driver_route_summary'", migration)
         self.assertIn("count(*) as total_trips\n        from filtered_records", migration)
+
+    def test_trip_records_keeps_matching_trailer_plate_out_of_truck_column(self):
+        migration_dir = os.path.join(os.path.dirname(__file__), "..", "Sql snippets")
+        for filename in (
+            "supabase_trip_records_migration.sql",
+            "supabase_trip_reports_migration.sql",
+            "supabase_revenue_dashboard_migration.sql",
+        ):
+            with open(os.path.join(migration_dir, filename), encoding="utf-8") as migration_file:
+                migration = migration_file.read()
+            self.assertIn("upper(btrim(trip.plate_no))", migration, filename)
+            self.assertIn("nullif(trailer.plate_number, '')", migration, filename)
+            self.assertIn("then truck.plate_number", migration, filename)
+            self.assertIn("else null", migration, filename)
+
+        with open(
+            os.path.join(migration_dir, "supabase_trip_records_migration.sql"),
+            encoding="utf-8",
+        ) as migration_file:
+            migration = migration_file.read()
+        self.assertIn(
+            "coalesce(\n                nullif(trailer.plate_number, ''),\n"
+            "                nullif(trip.trailer_plate_no, '')\n"
+            "            ) as trailer_plate",
+            migration,
+        )
 
     def test_trip_records_interface_is_read_only_and_uses_operations_menu(self):
         app_js_path = os.path.join(
@@ -1601,11 +1632,41 @@ class PayrollCalculationTests(unittest.TestCase):
         with open(migration_path, encoding="utf-8") as migration_file:
             migration = migration_file.read()
 
-        self.assertIn("upper(btrim(trailer.plate_number)) = upper(btrim(", migration)
-        self.assertIn("coalesce(nullif(trip.trailer_plate_no, ''), trip.plate_no)", migration)
+        self.assertIn(
+            "upper(btrim(trailer.plate_number)) = upper(btrim(trip.trailer_plate_no))",
+            migration,
+        )
+        self.assertIn("trip.trailer_plate_no as source_trailer_plate", migration)
+        self.assertIn("nullif(btrim(trip.trailer_plate_no), '') is not null", migration)
+        self.assertNotIn(
+            "coalesce(nullif(trip.trailer_plate_no, ''), trip.plate_no)",
+            migration,
+        )
         self.assertIn("stage.candidate_count = 1", migration)
         self.assertIn("trailer_review_required = false", migration)
         self.assertIn("'NO REGISTRY MATCH'", migration)
+
+    def test_duplicate_trailer_plate_correction_restores_archived_assignment(self):
+        migration_path = os.path.join(
+            os.path.dirname(__file__), "..",
+            "Sql snippets",
+            "supabase_trip_duplicate_plate_correction.sql",
+        )
+        with open(migration_path, encoding="utf-8") as migration_file:
+            migration = migration_file.read()
+
+        self.assertIn("audit.previous_trailer_id", migration)
+        self.assertIn("set trailer_id = candidate.previous_trailer_id", migration)
+        self.assertIn(
+            "trailer_review_required = candidate.previous_trailer_review_required",
+            migration,
+        )
+        self.assertIn("restored_at = now()", migration)
+        self.assertNotIn("set trailer_id = null", migration)
+        self.assertLess(
+            migration.index("create temporary table archived_trailer_assignments"),
+            migration.index("update public.trips as trip"),
+        )
 
     def test_truck_trailer_migration_preserves_trucks_and_flags_unknown_trailers(self):
         migration_path = os.path.join(
@@ -2213,7 +2274,14 @@ class PayrollCalculationTests(unittest.TestCase):
 
     def test_payroll_uses_configured_driver_trip_allowances(self):
         client = FakeSupabaseClient()
-        client.tables["driver_pay_rates"][0]["allowance"] = "275.00"
+        client.tables["driver_pay_rates"] = [
+            {"pallet_capacity": 50, "route_class": "short", "allowance": "275.00"},
+            {"pallet_capacity": 50, "route_class": "long", "allowance": "900.00"},
+            {"pallet_capacity": 46, "route_class": "short", "allowance": "250.00"},
+            {"pallet_capacity": 46, "route_class": "long", "allowance": "850.00"},
+            {"pallet_capacity": 36, "route_class": "short", "allowance": "200.00"},
+            {"pallet_capacity": 36, "route_class": "long", "allowance": "800.00"},
+        ]
         manager = FleetManager(client=client)
         vehicle = manager.add_vehicle("PAY-RATE", "Toyota", "Hiace", 2022)
         driver = manager.add_driver("Rate Driver", "PAY-DL-RATE")
@@ -2222,11 +2290,51 @@ class PayrollCalculationTests(unittest.TestCase):
             ism_no="ISM-PAY-RATE", shipment_date="2026-10-03",
             origin="DAV1", destination="PLAS",
         )
+        client.tables["trips"][0]["pallet_capacity"] = 50
+        client.tables["trips"][0]["trip_classification"] = "short"
 
         report = manager.payroll_report("2026-10-01", "2026-10-15")
 
         self.assertEqual(report["trips"][0]["rate"], "275.00")
         self.assertEqual(report["drivers"][0]["gross_pay"], "275.00")
+
+    def test_per_trip_allowance_overrides_matrix_and_pays_duplicate_ism_to_both_drivers(self):
+        client = FakeSupabaseClient()
+        manager = FleetManager(client=client)
+        vehicle = manager.add_vehicle("PAY-MUA528", "FAW", "Truck", 2022)
+        drivers = [
+            manager.add_driver("Juit Tado", "PAY-DL-JUIT"),
+            manager.add_driver("Raymon Bañas", "PAY-DL-RAYMON"),
+        ]
+        for index, (driver, amount) in enumerate(
+            zip(drivers, ("450.00", "900.00"))
+        ):
+            manager.add_trip(
+                vehicle["id"], driver["id"], "DAV2 to GENSAN", 0, 0,
+                ism_no="32321480", shipment_date="2026-12-03",
+                origin="DAV2", destination="GENSAN",
+            )
+            trip = client.tables["trips"][-1]
+            trip["pallet_capacity"] = None if index == 0 else 46
+            trip["trip_classification"] = None if index == 0 else "long"
+            trip["driver_allowance"] = amount
+
+        report = manager.payroll_report("2026-11-30", "2026-12-06")
+
+        self.assertEqual(
+            sorted(trip["rate"] for trip in report["trips"]),
+            ["450.00", "900.00"],
+        )
+        self.assertTrue(all(trip["eligible"] for trip in report["trips"]))
+        self.assertEqual(
+            {driver["gross_pay"] for driver in report["drivers"]},
+            {"450.00", "900.00"},
+        )
+        trip_rows = manager.list_trips()
+        self.assertEqual(
+            sorted(row["driver_allowance"] for row in trip_rows),
+            ["450.00", "900.00"],
+        )
 
     def test_payroll_matches_unique_imported_last_name_to_registered_driver(self):
         client = FakeSupabaseClient()
@@ -3595,6 +3703,10 @@ class CompletedTripAccessTests(unittest.TestCase):
         with open(index_path, encoding="utf-8") as index_file:
             index_html = index_file.read()
         self.assertIn("state.data?.user?.can_add_completed_trip !== true", app_js)
+        self.assertIn(
+            'const canEdit = state.data?.user?.role === "administrator";',
+            app_js,
+        )
         self.assertNotIn("Add a Completed Trip", index_html)
         render_body = app_js.split("function render() {", 1)[1].split(
             "const dispatchDepartureForm", 1
@@ -3604,14 +3716,13 @@ class CompletedTripAccessTests(unittest.TestCase):
             render_body.index('state.page === "completed-trips"'),
         )
 
-    def test_target_user_can_create_read_edit_and_delete_only_owned_records(self):
+    def test_admin_can_create_read_edit_and_delete_only_owned_records(self):
         web_app.app.config["TESTING"] = True
         client = web_app.app.test_client()
         csrf = self.authenticate(
             client,
             user_id="authorized-user-id",
             email="sceratoconcepts@gmail.com",
-            dispatcher=True,
         )
         database = FakeCompletedTripClient()
         database.tables["completed_trips"] = [{
@@ -3698,6 +3809,35 @@ class CompletedTripAccessTests(unittest.TestCase):
             [row["id"] for row in database.tables["completed_trips"]],
             [91],
         )
+
+    def test_dispatcher_cannot_edit_completed_trip(self):
+        web_app.app.config["TESTING"] = True
+        client = web_app.app.test_client()
+        csrf = self.authenticate(
+            client,
+            user_id="authorized-user-id",
+            email="sceratoconcepts@gmail.com",
+            dispatcher=True,
+        )
+        database = FakeCompletedTripClient()
+        database.tables["completed_trips"] = [{
+            "id": 91,
+            "owner_id": "authorized-user-id",
+            "ism_no": "TRIP-001",
+        }]
+
+        with patch.object(
+            web_app, "_completed_trip_access_state", return_value=(True, None)
+        ), patch.object(web_app, "get_dispatch_client", return_value=database):
+            response = client.patch(
+                "/api/completed-trips/91",
+                json={"ism_no": "TRIP-002"},
+                headers={"X-CSRF-Token": csrf},
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("Only administrators", response.json["error"])
+        self.assertEqual(database.query_log, [])
 
     def test_arrival_before_departure_and_unverified_target_are_denied(self):
         web_app.app.config["TESTING"] = True
