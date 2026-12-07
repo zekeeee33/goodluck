@@ -4101,8 +4101,9 @@ function renderTripRecords() {
             ${tripRecordSortButton("Trip Status", "status")}
             <th scope="col">Dispatcher</th>
             ${tripRecordSortButton("Date Recorded", "recorded_at")}
+            <th scope="col">Action</th>
           </tr></thead><tbody>${records.records.map((record) => `
-            <tr tabindex="0" role="button" class="clickable-row" data-action="trip-record-detail" data-id="${escapeHtml(record.id)}" aria-label="View trip ${escapeHtml(record.ism_no || record.id)} details">
+            <tr tabindex="0" class="clickable-row" data-action="trip-record-detail" data-id="${escapeHtml(record.id)}" aria-label="View trip ${escapeHtml(record.ism_no || record.id)} details">
               <td data-label="Trip Count">${(record.trip_count ?? record.details?.trip_count) == null ? "—" : formatNumber(record.trip_count ?? record.details?.trip_count)}</td>
               <td data-label="Trip ID">${escapeHtml(record.id)}</td>
               <td data-label="ISM Number">${escapeHtml(record.ism_no || "—")}</td>
@@ -4119,6 +4120,7 @@ function renderTripRecords() {
               <td data-label="Trip Status"><span class="badge badge-${escapeHtml(record.status)}">${escapeHtml(tripRecordStatusLabel(record.status))}</span>${record.requires_review ? '<small class="trip-record-subvalue">Review required</small>' : ""}</td>
               <td data-label="Dispatcher">${escapeHtml(record.dispatcher_name || record.dispatcher_email || "—")}</td>
               <td data-label="Date Recorded">${escapeHtml(record.date_recorded || "—")}</td>
+              <td data-label="Action">${record.status === "completed" ? `<button class="button button-secondary button-small" data-action="edit-trip-record" data-id="${escapeHtml(record.id)}" type="button">Edit</button>` : "—"}</td>
             </tr>`).join("")}</tbody>
           </table></div>`
         : '<div class="empty-state"><span aria-hidden="true">⌁</span><strong>No trips match these filters</strong><small>Adjust your search or filters to see records.</small></div>';
@@ -4137,7 +4139,7 @@ function renderTripRecords() {
     </section>
     <section class="panel records-panel">
       <div class="panel-heading records-heading">
-        <div><p class="eyebrow">READ-ONLY RECORDS</p><h2>All trips</h2></div>
+        <div><p class="eyebrow">TRIP RECORDS</p><h2>All trips</h2></div>
         <label class="search-box"><span class="sr-only">Search by ISM, trip ID, driver, or vehicle plate</span><span aria-hidden="true">⌕</span><input id="trip-record-search" type="search" placeholder="Search trips" value="${escapeHtml(records.search)}" /></label>
       </div>
       <details class="trip-record-filter-disclosure" ${records.filters_open ? "open" : ""}>
@@ -4167,7 +4169,7 @@ function renderTripRecords() {
     ${!records.loading && !records.error ? renderDriverRouteSummary(records.driverRouteSummary) : ""}
     <dialog class="record-dialog trip-record-detail-dialog" aria-labelledby="trip-record-detail-title">
       <div class="dialog-header">
-        <div><p class="eyebrow">READ-ONLY TRIP DETAILS</p><h2 id="trip-record-detail-title">Trip details</h2></div>
+        <div><p class="eyebrow">TRIP DETAILS</p><h2 id="trip-record-detail-title">Trip details</h2></div>
         <button class="icon-button dialog-close" data-action="close-trip-record-detail" type="button" aria-label="Close trip details">×</button>
       </div>
       <div class="trip-record-detail-content"></div>
@@ -4256,6 +4258,7 @@ function openTripRecordDetails(recordId) {
     ${movementFields.length ? `<section><h3>Departure and arrival</h3><dl class="trip-details-grid">${movementFields.map(([label, value]) => `<div class="trip-detail-item"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl></section>` : ""}
     ${fuelFields.length ? `<section><h3>Financial details</h3><dl class="trip-details-grid">${fuelFields.map(([label, value]) => `<div class="trip-detail-item"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl></section>` : ""}
     <section><h3>Supporting documents</h3>${docs.length ? `<div class="trip-record-document-links">${docs.join("")}</div>` : "<p>No supporting documents are attached.</p>"}</section>
+    ${state.data?.user?.role === "administrator" && record.status === "completed" ? `<div class="dialog-actions"><button class="button button-primary" data-action="edit-trip-record" data-id="${escapeHtml(record.id)}" type="button">Edit completed trip</button></div>` : ""}
     <section><h3>Trip edit history</h3><div class="trip-record-edit-history"><p>Loading trip history…</p></div></section>
     ${record.movement_id ? '<section><h3>Dispatch audit history</h3><div class="trip-record-dispatch-history"><p>Loading dispatch history…</p></div></section>' : ""}`;
   closeAllDialogs();
@@ -8696,6 +8699,11 @@ view.addEventListener("click", async (event) => {
     return;
   }
   if (button.dataset.action === "edit-trip-record") {
+    if (state.data?.user?.role !== "administrator") {
+      showToast("Only administrators can edit trip records.", "error");
+      return;
+    }
+    button.closest(".trip-record-detail-dialog")?.close();
     openTripDetails(button.dataset.id);
     const content = view.querySelector(".trip-details-content");
     const form = content?.querySelector(".trip-edit-form");
@@ -9071,7 +9079,11 @@ view.addEventListener("keydown", (event) => {
   }
   const row = event.target.closest('tr[data-action="trip-details"]');
   const tripRecordRow = event.target.closest('tr[data-action="trip-record-detail"]');
-  if (tripRecordRow && ["Enter", " "].includes(event.key)) {
+  if (
+    tripRecordRow
+    && !event.target.closest("button, a, input, select, textarea")
+    && ["Enter", " "].includes(event.key)
+  ) {
     event.preventDefault();
     openTripRecordDetails(tripRecordRow.dataset.id);
     return;

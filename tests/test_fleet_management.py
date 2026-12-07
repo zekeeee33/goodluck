@@ -304,7 +304,7 @@ class AdminTripRecordsTests(unittest.TestCase):
             migration,
         )
 
-    def test_trip_records_interface_is_read_only_and_uses_operations_menu(self):
+    def test_trip_records_interface_uses_operations_menu_and_filters(self):
         app_js_path = os.path.join(
             os.path.dirname(__file__), "..", "static", "app.js"
         )
@@ -350,6 +350,24 @@ class AdminTripRecordsTests(unittest.TestCase):
             'state.tripRecords.filters_open = event.target.open;',
             app_js,
         )
+
+    def test_trip_records_exposes_admin_edit_for_completed_trips(self):
+        app_js_path = os.path.join(
+            os.path.dirname(__file__), "..", "static", "app.js"
+        )
+        with open(app_js_path, encoding="utf-8") as app_js_file:
+            app_js = app_js_file.read()
+
+        trip_records_markup = app_js.split("function renderTripRecords()", 1)[1].split(
+            "function openTripRecordDetails", 1
+        )[0]
+        self.assertIn('record.status === "completed"', trip_records_markup)
+        self.assertIn('data-action="edit-trip-record"', trip_records_markup)
+        self.assertIn(
+            "state.data?.user?.role === \"administrator\" && record.status === \"completed\"",
+            app_js,
+        )
+        self.assertIn("Only administrators can edit trip records.", app_js)
 
 
 class AdminTripReportsTests(unittest.TestCase):
