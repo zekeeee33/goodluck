@@ -869,8 +869,14 @@ function removeResourceRecord(resource, recordId) {
 }
 
 async function api(path, options = {}) {
+  const body = options.body && typeof options.body === "object"
+    && !(options.body instanceof FormData)
+    && !(options.body instanceof URLSearchParams)
+    && !(options.body instanceof Blob)
+    ? JSON.stringify(options.body)
+    : options.body;
   const headers = {
-    ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+    ...(body && !(body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
     ...options.headers,
   };
   if (["POST", "PUT", "PATCH", "DELETE"].includes(options.method?.toUpperCase())) {
@@ -878,6 +884,7 @@ async function api(path, options = {}) {
   }
   const response = await fetch(path, {
     ...options,
+    body,
     headers,
     cache: "no-store",
   });
