@@ -361,6 +361,7 @@ class AdminTripRecordsTests(unittest.TestCase):
         trip_records_markup = app_js.split("function renderTripRecords()", 1)[1].split(
             "function openTripRecordDetails", 1
         )[0]
+        self.assertIn("${tripDetailsDialogMarkup()}", trip_records_markup)
         self.assertIn('record.status === "completed"', trip_records_markup)
         self.assertIn('data-action="edit-trip-record"', trip_records_markup)
         self.assertIn(
@@ -368,6 +369,11 @@ class AdminTripRecordsTests(unittest.TestCase):
             app_js,
         )
         self.assertIn("Only administrators can edit trip records.", app_js)
+        edit_handler = app_js.split(
+            'if (button.dataset.action === "edit-trip-record") {', 1
+        )[1].split('if (button.dataset.action === "trip-details")', 1)[0]
+        self.assertIn("tripRecord.details", edit_handler)
+        self.assertIn("Could not load this trip for editing.", edit_handler)
 
 
 class AdminTripReportsTests(unittest.TestCase):
@@ -1900,7 +1906,7 @@ class PayrollCalculationTests(unittest.TestCase):
         )
         self.assertIn('if (page === "trips") return renderDispatchWorkflow();', app_js)
         self.assertIn('tailwind.generated.css?v=driver-route-summary-4', index_html)
-        self.assertIn('app.js?v=driver-route-summary-6', index_html)
+        self.assertIn('app.js?v=trip-record-admin-edit-3', index_html)
         self.assertIn("dispatch-historical-records", app_js)
         self.assertIn("Scroll horizontally to review all trip fields.", app_js)
         self.assertIn("function dispatchCompletedMovementListItem(movement)", app_js)
@@ -5689,7 +5695,7 @@ class FleetManagerTests(unittest.TestCase):
         self.assertEqual(index_page.status_code, 200)
         self.assertIn(b'id="app-loading-screen"', index_page.data)
         self.assertIn(b"tailwind.generated.css?v=driver-route-summary-4", index_page.data)
-        self.assertIn(b"app.js?v=driver-route-summary-6", index_page.data)
+        self.assertIn(b"app.js?v=trip-record-admin-edit-3", index_page.data)
         index_page.close()
 
     def test_login_rejects_bad_credentials_and_requires_csrf(self):

@@ -4173,7 +4173,8 @@ function renderTripRecords() {
         <button class="icon-button dialog-close" data-action="close-trip-record-detail" type="button" aria-label="Close trip details">×</button>
       </div>
       <div class="trip-record-detail-content"></div>
-    </dialog>`;
+    </dialog>
+    ${tripDetailsDialogMarkup()}`;
 }
 
 function openTripRecordDetails(recordId) {
@@ -7035,10 +7036,11 @@ function tripFuelDetailsMarkup(trip, tripTitle) {
     </section>`;
 }
 
-function openTripDetails(tripId) {
-  const trip = state.data?.trips.find((record) => String(record.id) === String(tripId));
+function openTripDetails(tripId, tripOverride = null) {
+  const trip = tripOverride
+    || state.data?.trips?.find((record) => String(record.id) === String(tripId));
   const dialog = view.querySelector(".trip-details-dialog");
-  if (!trip || !dialog) return;
+  if (!trip || !dialog) return false;
 
   const trailer = (state.data.trailers || []).find(
     (record) => String(record.id) === String(trip.trailer_id),
@@ -7206,6 +7208,7 @@ function openTripDetails(tripId) {
   refreshTripDestinationOptions(editForm);
   loadTripEditHistory(tripId, dialog.querySelector(".trip-history-content"));
   if (!dialog.open) dialog.showModal();
+  return true;
 }
 
 async function updateTripRecord(form) {
@@ -8703,15 +8706,34 @@ view.addEventListener("click", async (event) => {
       showToast("Only administrators can edit trip records.", "error");
       return;
     }
+    const tripRecord = state.tripRecords.records.find(
+      (record) => String(record.id) === String(button.dataset.id),
+    );
+    const trip = state.data?.trips?.find(
+      (record) => String(record.id) === String(button.dataset.id),
+    ) || (
+      tripRecord?.status === "completed" && tripRecord.details
+        ? { ...tripRecord.details, id: tripRecord.id }
+        : null
+    );
+    if (!trip) {
+      showToast("Could not load this trip for editing. Refresh Trip Records and try again.", "error");
+      return;
+    }
     button.closest(".trip-record-detail-dialog")?.close();
-    openTripDetails(button.dataset.id);
+    if (!openTripDetails(button.dataset.id, trip)) {
+      showToast("Could not open the trip editor. Refresh Trip Records and try again.", "error");
+      return;
+    }
     const content = view.querySelector(".trip-details-content");
     const form = content?.querySelector(".trip-edit-form");
-    if (form) {
-      form.hidden = false;
-      content.querySelector('[data-action="edit-trip"]').hidden = true;
-      form.querySelector("input, select, textarea")?.focus();
+    if (!form || !content) {
+      showToast("The trip editor could not be initialized. Refresh and try again.", "error");
+      return;
     }
+    form.hidden = false;
+    content.querySelector('[data-action="edit-trip"]').hidden = true;
+    form.querySelector("input, select, textarea")?.focus();
     return;
   }
   if (button.dataset.action === "trip-details") {
