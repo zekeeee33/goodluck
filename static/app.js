@@ -4120,7 +4120,7 @@ function renderTripRecords() {
               <td data-label="Trip Status"><span class="badge badge-${escapeHtml(record.status)}">${escapeHtml(tripRecordStatusLabel(record.status))}</span>${record.requires_review ? '<small class="trip-record-subvalue">Review required</small>' : ""}</td>
               <td data-label="Dispatcher">${escapeHtml(record.dispatcher_name || record.dispatcher_email || "—")}</td>
               <td data-label="Date Recorded">${escapeHtml(record.date_recorded || "—")}</td>
-              <td data-label="Action">${record.status === "completed" ? `<button class="button button-secondary button-small" data-action="edit-trip-record" data-id="${escapeHtml(record.id)}" type="button">Edit</button>` : "—"}</td>
+              <td data-label="Action"><button class="button button-secondary button-small" data-action="edit-trip-record" data-id="${escapeHtml(record.id)}" type="button">Edit</button></td>
             </tr>`).join("")}</tbody>
           </table></div>`
         : '<div class="empty-state"><span aria-hidden="true">⌁</span><strong>No trips match these filters</strong><small>Adjust your search or filters to see records.</small></div>';
@@ -4259,7 +4259,7 @@ function openTripRecordDetails(recordId) {
     ${movementFields.length ? `<section><h3>Departure and arrival</h3><dl class="trip-details-grid">${movementFields.map(([label, value]) => `<div class="trip-detail-item"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl></section>` : ""}
     ${fuelFields.length ? `<section><h3>Financial details</h3><dl class="trip-details-grid">${fuelFields.map(([label, value]) => `<div class="trip-detail-item"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl></section>` : ""}
     <section><h3>Supporting documents</h3>${docs.length ? `<div class="trip-record-document-links">${docs.join("")}</div>` : "<p>No supporting documents are attached.</p>"}</section>
-    ${state.data?.user?.role === "administrator" && record.status === "completed" ? `<div class="dialog-actions"><button class="button button-primary" data-action="edit-trip-record" data-id="${escapeHtml(record.id)}" type="button">Edit completed trip</button></div>` : ""}
+    ${state.data?.user?.role === "administrator" ? `<div class="dialog-actions"><button class="button button-primary" data-action="edit-trip-record" data-id="${escapeHtml(record.id)}" type="button">Edit trip</button></div>` : ""}
     <section><h3>Trip edit history</h3><div class="trip-record-edit-history"><p>Loading trip history…</p></div></section>
     ${record.movement_id ? '<section><h3>Dispatch audit history</h3><div class="trip-record-dispatch-history"><p>Loading dispatch history…</p></div></section>' : ""}`;
   closeAllDialogs();
@@ -8712,7 +8712,7 @@ view.addEventListener("click", async (event) => {
     const trip = state.data?.trips?.find(
       (record) => String(record.id) === String(button.dataset.id),
     ) || (
-      tripRecord?.status === "completed" && tripRecord.details
+      tripRecord?.details
         ? { ...tripRecord.details, id: tripRecord.id }
         : null
     );
