@@ -67,6 +67,26 @@ def trip_allowance(
     return allowances.get((capacity, classification))
 
 
+def trip_pay_rate(
+    trip: dict[str, Any],
+    allowances: dict[tuple[int, str], Decimal],
+) -> Decimal | None:
+    override = trip.get("driver_allowance")
+    if override is not None:
+        try:
+            rate = Decimal(str(override))
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("Trip driver allowance must be a valid amount") from exc
+        if not rate.is_finite() or rate < 0:
+            raise ValueError("Trip driver allowance must be a finite non-negative amount")
+        return rate
+    return trip_allowance(
+        trip.get("pallet_capacity"),
+        trip.get("trip_classification"),
+        allowances,
+    )
+
+
 def period_date(value: Any, field: str) -> date:
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a valid date")
@@ -221,7 +241,11 @@ class PayrollService:
         is_saved_period = bool(
             period and period.get("status") in {"reviewed", "finalized"}
         )
-        if not is_saved_period and len(allowances) != 6:
+        if (
+            not is_saved_period
+            and len(allowances) != 6
+            and any(trip.get("driver_allowance") is None for trip in trips)
+        ):
             raise FleetManagementError(
                 "Driver trip allowances are not configured. Apply "
                 "supabase_driver_allowance_matrix_migration.sql in Supabase."
@@ -376,13 +400,16 @@ class PayrollService:
             )
             classification = trip.get("trip_classification")
             capacity = trip.get("pallet_capacity")
-            rate = trip_allowance(capacity, classification, allowances)
+            rate = trip_pay_rate(trip, allowances)
             issue = None
             if not trip.get("origin") or not trip.get("destination"):
                 issue = "Missing origin or destination"
-            elif capacity is None:
+            elif trip.get("driver_allowance") is None and capacity is None:
                 issue = "Missing trailer pallet capacity"
-            elif classification not in {"short", "long"}:
+            elif (
+                trip.get("driver_allowance") is None
+                and classification not in {"short", "long"}
+            ):
                 issue = "Missing short/long trip classification"
             elif rate is None:
                 issue = "No allowance configured for this capacity and trip type"

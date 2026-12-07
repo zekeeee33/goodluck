@@ -1399,6 +1399,11 @@ def move_all_completed_trips_to_public_trips() -> Any:
 
 @app.route("/api/completed-trips/<int:trip_id>", methods=["GET", "PATCH", "DELETE"])
 def completed_trip_record(trip_id: int) -> Any:
+    if request.method == "PATCH" and (
+        _user_role() != "administrator" or _is_dispatcher()
+    ):
+        return _json_error("Only administrators can edit completed trips.", 403)
+
     owner_id, error = _completed_trip_request_owner()
     if error:
         return error

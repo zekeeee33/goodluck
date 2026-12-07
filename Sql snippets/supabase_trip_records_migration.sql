@@ -49,16 +49,35 @@ begin
     with all_records as (
         select
             trip.id,
-            trip.trip_count,
             trip.ism_no,
             trip.origin,
             trip.destination,
-            coalesce(trip.route_number, route.route_number) as route_number,
-            trip.route_pair,
             coalesce(nullif(trip.driver_name, ''), driver.name) as driver_name,
             trip.driver_id,
-            coalesce(nullif(trip.plate_no, ''), truck.plate_number) as truck_plate,
-            coalesce(nullif(trailer.plate_number, ''), nullif(trip.trailer_plate_no, '')) as trailer_plate,
+            case
+                when nullif(btrim(trip.plate_no), '') is not null
+                 and upper(btrim(trip.plate_no))
+                     = upper(btrim(coalesce(
+                         nullif(trailer.plate_number, ''),
+                         nullif(trip.trailer_plate_no, ''),
+                         ''
+                     )))
+                then case
+                    when truck.plate_number is not null
+                     and upper(btrim(truck.plate_number)) <> upper(btrim(coalesce(
+                         nullif(trailer.plate_number, ''),
+                         nullif(trip.trailer_plate_no, ''),
+                         ''
+                     )))
+                    then truck.plate_number
+                    else null
+                end
+                else coalesce(nullif(btrim(trip.plate_no), ''), truck.plate_number)
+            end as truck_plate,
+            coalesce(
+                nullif(trailer.plate_number, ''),
+                nullif(trip.trailer_plate_no, '')
+            ) as trailer_plate,
             coalesce(
                 movement.load_type,
                 case
@@ -129,23 +148,6 @@ begin
         left join public.drivers as driver on driver.id = trip.driver_id
         left join public.vehicles as truck on truck.id = trip.truck_id
         left join public.trailers as trailer on trailer.id = trip.trailer_id
-        left join lateral (
-            select truck_route.route_number
-            from public.truck_routes as truck_route
-            where truck_route.id = trip.route_id
-               or (
-                   upper(trim(coalesce(trip.origin, ''))) in (
-                       upper(trim(truck_route.origin_code)),
-                       upper(trim(truck_route.origin_name))
-                   )
-                   and upper(trim(coalesce(trip.destination, ''))) in (
-                       upper(trim(truck_route.destination_code)),
-                       upper(trim(truck_route.destination_name))
-                   )
-               )
-            order by (truck_route.id = trip.route_id) desc, truck_route.id
-            limit 1
-        ) as route on true
         left join public.dispatch_movements as movement
             on movement.id = trip.dispatch_movement_id
             or movement.canonical_trip_id = trip.id
@@ -174,26 +176,6 @@ begin
         select *
         from summary_scope
         where p_status = '' or trip_status = p_status
-    ),
-    driver_route_summary as (
-        select
-            coalesce(nullif(trim(driver_name), ''), 'Unassigned driver') as driver_name,
-            route_number,
-            case
-                when route_number is not null then 'Route ' || route_number::text
-                else 'Route —'
-            end as route_label,
-            min(origin) as origin,
-            min(destination) as destination,
-            count(*) as total_trips
-        from filtered_records
-        group by
-            coalesce(nullif(trim(driver_name), ''), 'Unassigned driver'),
-            route_number,
-            case
-                when route_number is not null then 'Route ' || route_number::text
-                else 'Route —'
-            end
     ),
     page_rows as (
         select ordered.*
@@ -227,7 +209,6 @@ begin
         'records', coalesce((
             select jsonb_agg(jsonb_build_object(
                 'id', record.id,
-                'trip_count', record.trip_count,
                 'ism_no', record.ism_no,
                 'origin', record.origin,
                 'destination', record.destination,
@@ -271,23 +252,6 @@ begin
             )),
             'trips_requiring_review', (select count(*) from summary_scope where requires_review)
         ),
-        'driver_route_summary', coalesce((
-            select jsonb_agg(jsonb_build_object(
-                'driver_name', summary.driver_name,
-                'route_number', summary.route_number,
-                'route_label', summary.route_label,
-                'origin', summary.origin,
-                'destination', summary.destination,
-                'total_trips', summary.total_trips
-            ) order by
-                summary.route_number nulls last,
-                summary.route_label,
-                summary.origin,
-                summary.destination,
-                summary.driver_name
-            )
-            from driver_route_summary as summary
-        ), '[]'::jsonb),
         'filters', jsonb_build_object(
             'origins', coalesce((
                 select jsonb_agg(option_value order by option_value)

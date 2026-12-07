@@ -1,5 +1,5 @@
--- Recover trailer assignments stored in trips.plate_no when the value exactly
--- matches a registered trailer plate. This applies across all trip dates.
+-- Recover trailer assignments from explicit trailer_plate_no values.
+-- Ambiguous legacy plate_no values are not used to guess a trailer.
 
 begin;
 
@@ -10,7 +10,7 @@ select
     trip.id as trip_id,
     trip.shipment_date,
     trip.driver_name,
-    trip.plate_no as source_plate,
+    trip.trailer_plate_no as source_trailer_plate,
     trip.trailer_plate_no as current_trailer_plate,
     mapping.candidate_count,
     mapping.trailer_id as matched_trailer_id,
@@ -22,12 +22,10 @@ cross join lateral (
         min(trailer.id) as trailer_id,
         min(trailer.plate_number) as trailer_plate
     from public.trailers as trailer
-    where upper(btrim(trailer.plate_number)) = upper(btrim(
-        coalesce(nullif(trip.trailer_plate_no, ''), trip.plate_no)
-    ))
+    where upper(btrim(trailer.plate_number)) = upper(btrim(trip.trailer_plate_no))
 ) as mapping
 where trip.trailer_id is null
-  and nullif(btrim(coalesce(nullif(trip.trailer_plate_no, ''), trip.plate_no)), '') is not null;
+  and nullif(btrim(trip.trailer_plate_no), '') is not null;
 
 update public.trips as trip
 set trailer_id = stage.matched_trailer_id,
@@ -41,7 +39,7 @@ select
     stage.trip_id,
     stage.shipment_date,
     stage.driver_name,
-    stage.source_plate,
+    stage.source_trailer_plate,
     case
         when stage.candidate_count = 1 then 'ASSIGNED'
         when stage.candidate_count > 1 then 'AMBIGUOUS REGISTRY MATCH'

@@ -26,11 +26,7 @@ values
     ('COCA-COLA', 'ZERO', '500ml/24', 24),
     ('COCA-COLA', 'ROYAL TRU LEMON', '500ml/24', 24),
 
-    ('COCA-COLA 237 ML', 'COKE', '237ml/24', 24),
-
     ('COCA-COLA 1 LITER', 'COKE', '1000ml/12', 12),
-    ('COCA-COLA 1 LITER', 'COKE KASALO', '1000ml/12', 12),
-    ('COCA-COLA 1 LITER', 'COKE TALL', '1000ml/12', 12),
     ('COCA-COLA 1 LITER', 'SPRITE', '1000ml/12', 12),
     ('COCA-COLA 1 LITER', 'ROYAL', '1000ml/12', 12),
     ('COCA-COLA 1 LITER', 'ZERO', '1000ml/12', 12),

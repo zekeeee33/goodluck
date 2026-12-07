@@ -117,7 +117,6 @@ create table if not exists public.trips (
     driver_id bigint references public.drivers(id) on delete set null,
     record_date date,
     ism_no text,
-    completed_trip_id bigint,
     shipment_date date not null default current_date,
     time_in time without time zone,
     time_out time without time zone,
@@ -129,6 +128,9 @@ create table if not exists public.trips (
     route_number integer,
     route_pair text,
     pallet_capacity integer check (pallet_capacity > 0),
+    driver_allowance numeric(12, 2) check (
+        driver_allowance is null or driver_allowance >= 0
+    ),
     truck_route_rate_id bigint references public.truck_route_rates(id) on delete set null,
     truck_route_rate numeric(12, 2),
     trip_rate_review_required boolean not null default true,
@@ -163,9 +165,6 @@ create index if not exists trips_trailer_id_idx on public.trips(trailer_id);
 create index if not exists trips_trip_rate_review_required_idx
     on public.trips(trip_rate_review_required)
     where trip_rate_review_required;
-create unique index if not exists trips_completed_trip_id_unique
-    on public.trips(completed_trip_id)
-    where completed_trip_id is not null;
 
 alter table public.vehicles enable row level security;
 alter table public.drivers enable row level security;

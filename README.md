@@ -50,6 +50,24 @@ the trip type can be corrected in trip details. Trips without a supported
 classification or trailer capacity are flagged and excluded from allowance
 totals until corrected.
 
+To apply the exact per-trip mapping for November 30–December 6, 2026, run
+[`replace_trip_mapping_20261130_20261206.sql`](./Sql%20snippets/replace_trip_mapping_20261130_20261206.sql)
+after importing those trip logs and applying the trip, route, dispatch, payroll,
+and ownership migrations, plus
+[`supabase_driver_allowance_matrix_migration.sql`](./Sql%20snippets/supabase_driver_allowance_matrix_migration.sql),
+and, if needed,
+[`rename_jovany_to_jovanie_mayores.sql`](./Sql%20snippets/rename_jovany_to_jovanie_mayores.sql)
+for the global driver-name correction. It adds a per-trip driver-allowance
+override, updates only exact ISM matches, and creates
+separate payable trip rows for matching MUA528 entries listed under both Juit
+Tado and Raymon Bañas. The worksheet labels "Juit Tado" and "Jose Aspacio Jr."
+resolve to the existing registered drivers "JUJIT TADO" and "JOSE ASPACIO";
+"Raymon Bañas" resolves to "REYMON BANAS". No driver records are renamed. It
+leaves unmatched trips intact and reports both
+mapping ISMs absent from the imported period and current trips without a
+mapping. The payroll calculation and Trips page use the exact override when
+present and retain the configured capacity/range allowance for other trips.
+
 ## Private completed trips
 
 After creating and verifying one of the authorized admin users
@@ -64,6 +82,8 @@ creates the private completed-trip table and private image bucket, and applies
 owner-only row and storage policies. Reapply the same migration after adding or
 verifying an authorized account so its user ID is enabled and policies are
 refreshed. Reapplying does not reassign existing trip ownership.
+Only administrator-role users can edit saved completed trips; record access
+remains scoped to the signed-in owner's trips.
 
 The feature uses the existing Supabase session and anon key from the server;
 the browser receives no database credentials. Flask verifies the live,
@@ -177,10 +197,51 @@ rate-review flag and are not assigned a guessed rate or trailer.
 
 To recover trailer assignments stored in the trip plate field, run
 [`supabase_trip_trailer_plate_backfill.sql`](./Sql%20snippets/supabase_trip_trailer_plate_backfill.sql).
-It matches the stored trailer plate or legacy trip plate value to exactly one
-registered trailer, across all trip dates. The result lists assigned plates,
-ambiguous registry matches, and values with no registry match. Only exact
+It matches only the explicit `trailer_plate_no` field to exactly one registered
+trailer, across all trip dates. The legacy `plate_no` field can be ambiguous in
+older imports, so it is not used to guess a trailer assignment. Only exact
 single matches are assigned; ambiguous and unmatched records remain unchanged.
+If `supabase_trip_duplicate_plate_correction.sql` was already run and archived
+trailer links that should be retained, run it again to restore those links from
+the audit table. Then rerun the trip-record/report migrations to refresh plate
+display: [`supabase_trip_records_migration.sql`](./Sql%20snippets/supabase_trip_records_migration.sql),
+[`supabase_trip_reports_migration.sql`](./Sql%20snippets/supabase_trip_reports_migration.sql),
+and [`supabase_revenue_dashboard_migration.sql`](./Sql%20snippets/supabase_revenue_dashboard_migration.sql).
+
+To apply the supplied driver/trailer/tractor mapping to trips dated November 30
+through December 6, 2026, use
+[`supabase_trip_driver_trailer_truck_mapping_20261130_20261206.sql`](./Sql%20snippets/supabase_trip_driver_trailer_truck_mapping_20261130_20261206.sql).
+It matches the trailer plate already stored on each trip, previews registry
+matches and proposed changes, and defaults to dry-run mode. Review the output
+before setting `apply_changes` to `true`. Rows marked `NO DRIVER` have no driver
+or tractor value in the source mapping, so only their trailer assignment is
+updated. Supplied driver and truck plate text is retained on trips even if the
+corresponding registry row is missing; the foreign-key ID is linked only when
+there is exactly one registry match. Duplicate registry matches stop the update.
+For a driver-name-only correction after the truck/trailer mapping has already
+been applied, use
+[`supabase_trip_driver_name_repair_20261130_20261206.sql`](./Sql%20snippets/supabase_trip_driver_name_repair_20261130_20261206.sql).
+It targets only missing names for trailers MUA528 and MUB282 and leaves vehicle
+and trailer assignments unchanged.
+
+To import the supplied trip logs for November 30 through December 6, 2026, run
+[`supabase_import_trip_logs_20261130_20261206.sql`](./Sql%20snippets/supabase_import_trip_logs_20261130_20261206.sql).
+For an existing draft payroll where Jose Aspacio's MUA551 trips were imported
+with 46-pallet capacity, run
+[`correct_jose_aspacio_pallet_capacity_20261206.sql`](./Sql%20snippets/correct_jose_aspacio_pallet_capacity_20261206.sql)
+and refresh the payroll report.
+It updates matching date/ISM/direction rows or inserts missing ones, resolves
+the logged tractor and trailer plates against their registries, and applies the
+provided driver/tractor/trailer mapping for exact ISM matches. The MUA528 crew
+is grouped as “Bañas & Tado”; unmatched ISMs are not inferred or substituted
+(their lists are in the SQL header). It sets pallet-capacity snapshots from the
+provided mapping and fills a
+missing trip classification using the configured route classifier; it does not
+change the trailer registry or assign hauling rates. Origin and destination
+are saved as complete facility names. Existing rate snapshots are preserved,
+and new trips remain rate-review pending. The 70 unique shipments include
+November 30; the December 1–6 portion has 58. For ISM 32249144, source TIME IN
+and TIME OUT values are imported as written.
 
 ## Tire Monitoring Sheet
 

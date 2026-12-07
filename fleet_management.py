@@ -1072,9 +1072,8 @@ class FleetManager:
             row["fuel_remarks"] = fl.get("remarks")
             row["fuel_invoice_object_path"] = fl.get("invoice_object_path")
 
-        from payroll import trip_allowance
+        from payroll import trip_pay_rate
 
-        classification = row.get("trip_classification")
         rate_map = {
             (int(rate["pallet_capacity"]), str(rate["route_class"])): Decimal(
                 str(rate["allowance"])
@@ -1083,9 +1082,7 @@ class FleetManager:
             if rate.get("pallet_capacity") is not None
             and rate.get("route_class") in {"short", "long"}
         }
-        allowance = trip_allowance(
-            row.get("pallet_capacity"), classification, rate_map
-        )
+        allowance = trip_pay_rate(row, rate_map)
         row["driver_allowance"] = (
             format(allowance, ".2f") if allowance is not None else None
         )
@@ -1409,7 +1406,7 @@ class FleetManager:
             filters=date_filters,
         )
         filtered = rows if user_id is None else self._filter_owned_rows(rows, user_id)
-        from payroll import trip_allowance
+        from payroll import trip_pay_rate
 
         rate_map = {
             (int(rate["pallet_capacity"]), str(rate["route_class"])): Decimal(
@@ -1420,10 +1417,7 @@ class FleetManager:
             and rate.get("route_class") in {"short", "long"}
         }
         for row in filtered:
-            classification = row.get("trip_classification")
-            allowance = trip_allowance(
-                row.get("pallet_capacity"), classification, rate_map
-            )
+            allowance = trip_pay_rate(row, rate_map)
             row["driver_allowance"] = (
                 format(allowance, ".2f") if allowance is not None else None
             )

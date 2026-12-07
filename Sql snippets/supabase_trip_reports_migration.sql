@@ -167,9 +167,31 @@ begin
             coalesce(nullif(trip.driver_name, ''), driver.name) as driver_name,
             trip.driver_id,
             coalesce(trip.truck_id, trip.vehicle_id) as truck_id,
-            coalesce(nullif(trip.plate_no, ''), truck.plate_number) as truck_plate,
+            case
+                when nullif(btrim(trip.plate_no), '') is not null
+                 and upper(btrim(trip.plate_no))
+                     = upper(btrim(coalesce(
+                         nullif(trailer.plate_number, ''),
+                         nullif(trip.trailer_plate_no, ''),
+                         ''
+                     )))
+                then case
+                    when truck.plate_number is not null
+                     and upper(btrim(truck.plate_number)) <> upper(btrim(coalesce(
+                         nullif(trailer.plate_number, ''),
+                         nullif(trip.trailer_plate_no, ''),
+                         ''
+                     )))
+                    then truck.plate_number
+                    else null
+                end
+                else coalesce(nullif(btrim(trip.plate_no), ''), truck.plate_number)
+            end as truck_plate,
             trip.trailer_id,
-            trailer.plate_number as trailer_plate,
+            coalesce(
+                nullif(trailer.plate_number, ''),
+                nullif(trip.trailer_plate_no, '')
+            ) as trailer_plate,
             trip.start_odometer,
             trip.end_odometer,
             case

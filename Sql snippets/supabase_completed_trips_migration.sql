@@ -5,56 +5,37 @@ create table if not exists public.completed_trip_access (
     user_id uuid not null unique references auth.users(id) on delete restrict
 );
 
-create table if not exists public.completed_trip_access_users (
-    user_id uuid primary key references auth.users(id) on delete restrict
-);
-
 alter table public.completed_trip_access enable row level security;
 alter table public.completed_trip_access no force row level security;
 revoke all on table public.completed_trip_access from public, anon, authenticated;
-alter table public.completed_trip_access_users enable row level security;
-alter table public.completed_trip_access_users no force row level security;
-revoke all on table public.completed_trip_access_users from public, anon, authenticated;
 
 do $$
 declare
     intended_user_id uuid;
+    configured_user_id uuid;
 begin
     select id into intended_user_id
     from auth.users
-    where lower(btrim(email)) in (
-        'sceratoconcepts@gmail.com',
-        'besaneszyxa1984@gmail.com',
-        'glfsadmin@glfs.org'
-    )
-      and email_confirmed_at is not null
-    order by case lower(btrim(email))
-        when 'sceratoconcepts@gmail.com' then 1
-        when 'besaneszyxa1984@gmail.com' then 2
-        when 'glfsadmin@glfs.org' then 3
-        else 4
-    end
-    limit 1;
+    where lower(btrim(email)) = 'sceratoconcepts@gmail.com'
+      and email_confirmed_at is not null;
 
     if intended_user_id is null then
         raise exception
-            'Create and verify one of the authorized Supabase admin accounts before applying this migration';
+            'Create and verify the sceratoconcepts@gmail.com Supabase account before applying this migration';
     end if;
 
     insert into public.completed_trip_access (singleton, user_id)
     values (true, intended_user_id)
     on conflict (singleton) do nothing;
 
-    insert into public.completed_trip_access_users (user_id)
-    select id
-    from auth.users
-    where lower(btrim(email)) in (
-        'sceratoconcepts@gmail.com',
-        'besaneszyxa1984@gmail.com',
-        'glfsadmin@glfs.org'
-    )
-      and email_confirmed_at is not null
-    on conflict (user_id) do nothing;
+    select user_id into configured_user_id
+    from public.completed_trip_access
+    where singleton;
+
+    if configured_user_id is distinct from intended_user_id then
+        raise exception
+            'Completed Trip access is already bound to a different Supabase account ID';
+    end if;
 end;
 $$;
 
@@ -68,18 +49,14 @@ as $$
     select auth.uid() is not null
        and exists (
            select 1
-           from public.completed_trip_access_users
-           where user_id = auth.uid()
+           from public.completed_trip_access
+           where singleton and user_id = auth.uid()
        )
        and exists (
            select 1
            from auth.users as auth_user
            where auth_user.id = auth.uid()
-             and lower(btrim(auth_user.email)) in (
-                 'sceratoconcepts@gmail.com',
-                 'besaneszyxa1984@gmail.com',
-                 'glfsadmin@glfs.org'
-             )
+             and lower(btrim(auth_user.email)) = 'sceratoconcepts@gmail.com'
              and auth_user.email_confirmed_at is not null
        );
 $$;
@@ -225,166 +202,6 @@ create index if not exists completed_trips_owner_destination_idx
         on public.completed_trips(owner_id, destination);
 create index if not exists completed_trips_owner_transport_idx
     on public.completed_trips(owner_id, transportation_type);
-
-alter table public.trips
-    add column if not exists completed_trip_id bigint;
-
-create unique index if not exists trips_completed_trip_id_unique
-    on public.trips(completed_trip_id)
-    where completed_trip_id is not null;
-
-create or replace function public.reopen_finalized_payroll_for_trip_transfer(
-    p_trip_id bigint,
-    p_trip_date date,
-    p_actor_id uuid
-) returns jsonb
-language plpgsql
-security definer
-set search_path = pg_catalog, public
-as $$
-declare
-    selected_period record;
-    reopened_periods jsonb := '[]'::jsonb;
-begin
-    if p_trip_id is null or p_trip_date is null or p_actor_id is null then
-        raise exception 'Trip, trip date, and actor are required to reopen payroll';
-    end if;
-
-    for selected_period in
-        select *
-        from public.payroll_periods
-        where status = 'finalized'
-          and start_date <= p_trip_date
-          and end_date >= p_trip_date
-        order by id
-        for update
-    loop
-        delete from public.payroll_summaries
-        where payroll_period_id = selected_period.id;
-
-        delete from public.payroll_items
-        where payroll_period_id = selected_period.id;
-
-        delete from public.overdraft_transactions
-        where payroll_period_id = selected_period.id
-          and transaction_type = 'deduction'
-          and remarks = 'Payroll overdraft settlement';
-
-        update public.payroll_periods
-        set status = 'draft',
-            reviewed_by = null,
-            reviewed_at = null,
-            finalized_by = null,
-            finalized_at = null
-        where id = selected_period.id;
-
-        insert into public.payroll_audit (
-            payroll_period_id, actor_id, action, details
-        ) values (
-            selected_period.id,
-            p_actor_id,
-            'reopened_for_trip_transfer',
-            jsonb_build_object(
-                'trip_id', p_trip_id,
-                'trip_date', p_trip_date,
-                'previous_status', 'finalized'
-            )
-        );
-
-        reopened_periods := reopened_periods || jsonb_build_array(
-            jsonb_build_object(
-                'id', selected_period.id,
-                'start_date', selected_period.start_date,
-                'end_date', selected_period.end_date
-            )
-        );
-    end loop;
-
-    return jsonb_build_object('periods', reopened_periods);
-end;
-$$;
-
-revoke all on function public.reopen_finalized_payroll_for_trip_transfer(
-    bigint, date, uuid
-) from public, anon, authenticated;
-grant execute on function public.reopen_finalized_payroll_for_trip_transfer(
-    bigint, date, uuid
-) to service_role;
-
-create or replace function public.reopen_finalized_payroll_period(
-    p_period_id bigint,
-    p_actor_id uuid
-) returns jsonb
-language plpgsql
-security definer
-set search_path = pg_catalog, public
-as $$
-declare
-    selected_period public.payroll_periods%rowtype;
-begin
-    if p_period_id is null or p_actor_id is null then
-        raise exception 'Payroll period and actor are required to reopen payroll';
-    end if;
-
-    select * into selected_period
-    from public.payroll_periods
-    where id = p_period_id
-    for update;
-
-    if not found then
-        raise exception 'Payroll period not found';
-    end if;
-    if selected_period.status <> 'finalized' then
-        raise exception 'Only finalized payroll can be reopened';
-    end if;
-
-    delete from public.payroll_summaries
-    where payroll_period_id = selected_period.id;
-
-    delete from public.payroll_items
-    where payroll_period_id = selected_period.id;
-
-    delete from public.overdraft_transactions
-    where payroll_period_id = selected_period.id
-      and transaction_type = 'deduction'
-      and remarks = 'Payroll overdraft settlement';
-
-    update public.payroll_periods
-    set status = 'draft',
-        reviewed_by = null,
-        reviewed_at = null,
-        finalized_by = null,
-        finalized_at = null
-    where id = selected_period.id;
-
-    insert into public.payroll_audit (
-        payroll_period_id, actor_id, action, details
-    ) values (
-        selected_period.id,
-        p_actor_id,
-        'reopened_for_regeneration',
-        jsonb_build_object(
-            'previous_status', 'finalized',
-            'reason', 'manual_payroll_reopen'
-        )
-    );
-
-    return jsonb_build_object(
-        'period', jsonb_build_object(
-            'id', selected_period.id,
-            'start_date', selected_period.start_date,
-            'end_date', selected_period.end_date
-        )
-    );
-end;
-$$;
-
-revoke all on function public.reopen_finalized_payroll_period(
-    bigint, uuid
-) from public, anon, authenticated;
-grant execute on function public.reopen_finalized_payroll_period(
-    bigint, uuid
-) to service_role;
 
 alter table public.completed_trips enable row level security;
 alter table public.completed_trips force row level security;
