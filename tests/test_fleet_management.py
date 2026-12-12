@@ -1468,75 +1468,156 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertEqual(canonical_warehouse_code("PLAS Astorga"), "PLAS")
         self.assertIsNone(canonical_warehouse_code("UNKNOWN PLANT"))
 
-    def test_reference_trip_is_preserved_but_excluded_from_payable_totals(self):
+    def test_payroll_reference_prefers_latest_reverse_route_and_filters_empty_drivers(self):
         from payroll import PayrollService
 
+        drivers = [
+            {"id": 1, "name": "Jane Doe"},
+            {"id": 2, "name": "John Smith"},
+            {"id": 3, "name": "Cancelled Driver"},
+            {"id": 4, "name": "Incomplete Driver"},
+            {"id": 5, "name": "No Trip Driver"},
+        ]
+        trip_rows = [
+            {
+                "id": 50,
+                "driver_id": 1,
+                "shipment_date": "2026-11-15",
+                "origin": "Davao Bottling Plant 2",
+                "destination": "GENSAN Distribution Center",
+                "driver_allowance": "900.00",
+            },
+            {
+                "id": 4,
+                "driver_id": 1,
+                "shipment_date": "2026-11-14",
+                "time_out": "11:00",
+                "origin": "GENSAN",
+                "destination": "DAV2",
+            },
+            {
+                "id": 8,
+                "driver_id": 1,
+                "shipment_date": "2026-11-14",
+                "time_out": "11:00",
+                "origin": "GENSAN",
+                "destination": "DAV2",
+            },
+            {
+                "id": 20,
+                "driver_id": 1,
+                "shipment_date": "2026-11-14",
+                "time_out": "18:00",
+                "origin": "DAV1",
+                "destination": "PLAS",
+            },
+            {
+                "id": 30,
+                "driver_id": 2,
+                "shipment_date": "2026-11-14",
+                "origin": "GENSAN",
+                "destination": "DAV2",
+            },
+            {
+                "id": 40,
+                "driver_id": 1,
+                "shipment_date": "2026-12-01",
+                "origin": "GENSAN",
+                "destination": "DAV2",
+                "status": "cancelled",
+            },
+            {
+                "id": 60,
+                "driver_id": 3,
+                "shipment_date": "2026-11-15",
+                "origin": "DAV1",
+                "destination": "PLAS",
+                "driver_allowance": "200.00",
+                "status": "cancelled",
+            },
+            {
+                "id": 61,
+                "driver_id": 4,
+                "shipment_date": "2026-11-15",
+                "origin": "DAV1",
+                "destination": "PLAS",
+                "driver_allowance": "200.00",
+                "status": "incomplete",
+            },
+        ]
         manager = SimpleNamespace(
             client=Mock(),
             _execute=Mock(return_value=SimpleNamespace(data=[])),
-            list_drivers=lambda: [{"id": 1, "name": "Jane Doe"}],
-            list_driver_pay_rates=lambda: [
-                {"route_class": "short", "allowance": "200.00"},
-                {"route_class": "long", "allowance": "900.00"},
-            ],
-            list_trips=Mock(side_effect=[
-                [
-                    {
-                        "id": 10,
-                        "trip_id": 10,
-                        "driver_id": 1,
-                        "driver_name": "Jane Doe",
-                        "shipment_date": "2026-10-28",
-                        "origin": "GENSAN",
-                        "destination": "DAV2",
-                    },
-                    {
-                        "id": 11,
-                        "trip_id": 11,
-                        "driver_id": 1,
-                        "driver_name": "Jane Doe",
-                        "shipment_date": "2026-11-02",
-                        "origin": "GENSAN",
-                        "destination": "DAV2",
-                    },
-                ],
-                [
-                    {
-                        "id": 10,
-                        "trip_id": 10,
-                        "driver_id": 1,
-                        "driver_name": "Jane Doe",
-                        "shipment_date": "2026-10-28",
-                        "origin": "GENSAN",
-                        "destination": "DAV2",
-                    },
-                    {
-                        "id": 11,
-                        "trip_id": 11,
-                        "driver_id": 1,
-                        "driver_name": "Jane Doe",
-                        "shipment_date": "2026-11-02",
-                        "origin": "GENSAN",
-                        "destination": "DAV2",
-                    },
-                ],
-            ]),
+            list_drivers=lambda: drivers,
+            list_driver_pay_rates=lambda: [],
+            list_trips=Mock(return_value=trip_rows),
         )
         service = PayrollService(manager)
         service._get_period = Mock(return_value=None)
         service._rows = Mock(return_value=[])
 
-        report = service.report("2026-11-01", "2026-11-07")
-        reference_rows = [trip for trip in report["trips"] if trip.get("reference_only")]
-        self.assertEqual(len(reference_rows), 1)
-        self.assertEqual(reference_rows[0]["issue"], "REFERENCE ONLY – NOT PAYABLE")
-        self.assertFalse(reference_rows[0]["eligible"])
-        self.assertEqual(report["drivers"][0]["total_trips"], 1)
+        report = service.report("2026-11-15", "2026-11-15")
+        original = next(trip for trip in report["trips"] if trip["id"] == 50)
+
+        self.assertEqual(original["reference_trip_id"], 8)
+        self.assertEqual(original["reference_trip_date"], "2026-11-14")
+        self.assertEqual(original["reference_trip_origin"], "GENSAN")
+        self.assertEqual(original["reference_trip_destination"], "DAV2")
+        self.assertEqual(original["reference_match_status"], "Reverse Route Matched")
+        self.assertIsNone(original["reference_trip_note"])
+        self.assertEqual([driver["driver_name"] for driver in report["drivers"]], ["Jane Doe"])
         self.assertEqual(report["drivers"][0]["gross_pay"], "900.00")
 
-    def test_each_registered_driver_gets_a_canonical_reference_trip(self):
+    def test_payroll_reference_fallback_uses_latest_previous_trip_and_excludes_future(self):
         from payroll import PayrollService
 
+        trip_rows = [
+            {
+                "id": 50,
+                "driver_id": 1,
+                "driver_name": "Jane Doe",
+                "shipment_date": "2026-11-15",
+                "origin": "DAV2",
+                "destination": "GENSAN",
+                "driver_allowance": "900.00",
+            },
+            {
+                "id": 5,
+                "driver_id": 1,
+                "shipment_date": "2026-11-12",
+                "origin": "DAV1",
+                "destination": "PLAS",
+            },
+            {
+                "id": 8,
+                "driver_id": 1,
+                "shipment_date": "2026-11-14",
+                "origin": "PLAS",
+                "destination": "DAV1",
+            },
+            {
+                "id": 20,
+                "driver_id": 1,
+                "shipment_date": "2026-11-14",
+                "origin": "GENSAN",
+                "destination": "DAV2",
+                "status": "invalid",
+            },
+            {
+                "id": 30,
+                "driver_id": 2,
+                "shipment_date": "2026-11-14",
+                "origin": "DAV1",
+                "destination": "PLAS",
+            },
+            {
+                "id": 90,
+                "driver_id": 1,
+                "shipment_date": "2026-12-01",
+                "origin": "DAV1",
+                "destination": "PLAS",
+            },
+        ]
         manager = SimpleNamespace(
             client=Mock(),
             _execute=Mock(return_value=SimpleNamespace(data=[])),
@@ -1544,50 +1625,82 @@ class PayrollCalculationTests(unittest.TestCase):
                 {"id": 1, "name": "Jane Doe"},
                 {"id": 2, "name": "John Smith"},
             ],
-            list_driver_pay_rates=lambda: [
-                {"route_class": "short", "allowance": "200.00"},
-                {"route_class": "long", "allowance": "900.00"},
-            ],
-            list_trips=Mock(side_effect=[
-                [],
-                [
-                    {
-                        "id": 10,
-                        "trip_id": 10,
-                        "driver_id": None,
-                        "driver_name": "Jane Doe",
-                        "shipment_date": "2026-10-28",
-                        "origin": "GENSAN",
-                        "destination": "DAV2",
-                    },
-                    {
-                        "id": 12,
-                        "trip_id": 12,
-                        "driver_id": None,
-                        "driver_name": "John Smith",
-                        "shipment_date": "2026-10-29",
-                        "origin": "DAV1",
-                        "destination": "PLAS",
-                    },
-                ],
-            ]),
+            list_driver_pay_rates=lambda: [],
+            list_trips=Mock(return_value=trip_rows),
         )
         service = PayrollService(manager)
         service._get_period = Mock(return_value=None)
         service._rows = Mock(return_value=[])
 
-        report = service.report("2026-11-01", "2026-11-07")
-        reference_rows = [trip for trip in report["trips"] if trip.get("reference_only")]
+        report = service.report("2026-11-15", "2026-11-15")
+        original = next(trip for trip in report["trips"] if trip["id"] == 50)
 
-        self.assertEqual(len(reference_rows), 2)
+        self.assertEqual(original["reference_trip_id"], 8)
+        self.assertEqual(original["reference_trip_origin"], "PLAS")
+        self.assertEqual(original["reference_trip_destination"], "DAV1")
+        self.assertEqual(original["reference_match_status"], "Fallback Reference")
         self.assertEqual(
-            {trip["driver_key"] for trip in reference_rows},
-            {"id:1", "id:2"},
+            original["reference_trip_note"],
+            "Latest previous trip according to records",
         )
+        self.assertEqual([driver["driver_name"] for driver in report["drivers"]], ["Jane Doe"])
+
+    def test_payroll_reference_reports_no_match_when_driver_has_no_history(self):
+        from payroll import PayrollService
+
+        service = PayrollService(SimpleNamespace(client=Mock(), _execute=Mock()))
+        assignment = service._reference_assignment(
+            {
+                "id": 10,
+                "shipment_date": "2026-11-15",
+                "origin": "DAV2",
+                "destination": "GENSAN",
+            },
+            "id:1",
+            {},
+        )
+
+        self.assertIsNone(assignment["reference_trip_id"])
         self.assertEqual(
-            {trip["driver_name"] for trip in reference_rows},
-            {"Jane Doe", "John Smith"},
+            assignment["reference_match_status"],
+            "No Reference Trip Found",
         )
+        self.assertIsNone(assignment["reference_trip_note"])
+
+    def test_payroll_export_omits_drivers_without_eligible_period_trips(self):
+        report = {
+            "trips": [
+                {"id": 1, "driver_id": 1, "driver_key": "id:1", "eligible": True},
+                {"id": 2, "driver_id": 2, "driver_key": "id:2", "eligible": False},
+            ],
+            "drivers": [
+                {"driver_id": 1, "driver_key": "id:1", "driver_name": "Trip Driver"},
+                {"driver_id": 2, "driver_key": "id:2", "driver_name": "No Trip Driver"},
+            ],
+        }
+
+        trips, drivers, _ = web_app._payroll_export_data(
+            report,
+            {"driver_id": "", "ism_no": "", "origin": "", "destination": ""},
+        )
+
+        self.assertEqual([trip["id"] for trip in trips], [1])
+        self.assertEqual([driver["driver_name"] for driver in drivers], ["Trip Driver"])
+
+    def test_payroll_finalization_skips_drivers_without_period_trips(self):
+        migration_path = os.path.join(
+            os.path.dirname(__file__),
+            "..",
+            "Sql snippets",
+            "supabase_payroll_migration.sql",
+        )
+        with open(migration_path, encoding="utf-8") as migration_file:
+            migration = migration_file.read().casefold()
+        finalizer = migration.split(
+            "create or replace function public.finalize_payroll_period", 1
+        )[1]
+
+        self.assertIn("having count(pi.id) > 0", finalizer)
 
     def test_truck_route_rates_match_directional_capacity_and_flag_missing_config(self):
         self.assertEqual(str(truck_route_rate("GENSAN", "DAV2", 36)), "11000.00")
@@ -2359,6 +2472,31 @@ class PayrollCalculationTests(unittest.TestCase):
             ["450.00", "900.00"],
         )
 
+    def test_ism_32290672_uses_mub285_and_1100_allowance(self):
+        snippets_path = os.path.join(os.path.dirname(__file__), "..", "Sql snippets")
+        mapping_path = os.path.join(
+            snippets_path, "replace_trip_mapping_20261130_20261206.sql"
+        )
+        import_path = os.path.join(
+            snippets_path, "supabase_import_trip_logs_20261130_20261206.sql"
+        )
+        with open(mapping_path, encoding="utf-8") as mapping_file:
+            mapping_rows = [line.strip() for line in mapping_file if "'32290672'" in line]
+        with open(import_path, encoding="utf-8") as import_file:
+            normalized_import = " ".join(import_file.read().split())
+
+        self.assertEqual(len(mapping_rows), 1)
+        self.assertIn(
+            "('32290672', 'Nolito Samarca', 'LAS2006', 'MUB285', 50, 1100, false)",
+            mapping_rows[0],
+        )
+        self.assertIn(
+            "('2026-12-01', '32290672', '2026-12-01', null, '01:22', "
+            "'DAV1', 'GENSAN', '50P ROYAL KASALO FULLS', null, "
+            "'LAS 2006', 'NOLITO SAMARCA', 'MUB285')",
+            normalized_import,
+        )
+
     def test_payroll_matches_unique_imported_last_name_to_registered_driver(self):
         client = FakeSupabaseClient()
         manager = FleetManager(client=client)
@@ -2407,7 +2545,7 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertEqual(report["trips"][0]["rate"], "200.00")
         self.assertEqual(
             [driver["gross_pay"] for driver in report["drivers"]],
-            ["0.00", "0.00", "200.00"],
+            ["200.00"],
         )
 
     def test_payroll_calculates_unassigned_import_by_route_without_ism_or_times(self):
@@ -2431,8 +2569,8 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertEqual(report["trips"][0]["rate"], "200.00")
         self.assertTrue(report["trips"][0]["eligible"])
         self.assertEqual(report["trips"][0]["issue"], None)
-        self.assertEqual(report["drivers"][1]["driver_name"], "Manifest Only Driver")
-        self.assertEqual(report["drivers"][1]["gross_pay"], "200.00")
+        self.assertEqual(report["drivers"][0]["driver_name"], "Manifest Only Driver")
+        self.assertEqual(report["drivers"][0]["gross_pay"], "200.00")
 
     def test_review_rejects_unassigned_trip_after_showing_route_earnings(self):
         client = FakeSupabaseClient()
@@ -2652,9 +2790,20 @@ class PayrollCalculationTests(unittest.TestCase):
             {"driver_id": index, "driver_key": f"id:{index}", "driver_name": f"Driver {index}"}
             for index in range(1, 4)
         ]
+        trips = [{
+            "driver_id": index,
+            "driver_key": f"id:{index}",
+            "driver_name": f"Driver {index}",
+            "payroll_date": "2026-11-10",
+            "ism_no": f"ISM-{index}",
+            "origin": "DAV1",
+            "destination": "DAV2",
+            "rate": "200.00",
+            "eligible": True,
+        } for index in range(1, 4)]
         paragraph_texts = self.build_payroll_pdf_paragraph_texts(
             {"status": "draft", "drivers": drivers},
-            [],
+            trips,
             drivers,
             start_date="2026-11-09",
             end_date="2026-11-15",
@@ -2677,7 +2826,7 @@ class PayrollCalculationTests(unittest.TestCase):
         next_payroll_text = " ".join(
             self.build_payroll_pdf_paragraph_texts(
                 {"status": "draft", "drivers": drivers},
-                [],
+                trips,
                 drivers,
                 payroll_number=2,
             )
@@ -2707,6 +2856,17 @@ class PayrollCalculationTests(unittest.TestCase):
             "rate": "200.00",
             "eligible": True,
         } for index in range(1, 26)]
+        trips.append({
+            "driver_id": 2,
+            "driver_key": "id:2",
+            "driver_name": "Driver 2",
+            "payroll_date": "2026-11-09",
+            "ism_no": "ISM-DRIVER-2",
+            "origin": "DAV1",
+            "destination": "DAV2",
+            "rate": "200.00",
+            "eligible": True,
+        })
         paragraph_texts = self.build_payroll_pdf_paragraph_texts(
             {"status": "draft", "drivers": drivers},
             trips,
@@ -2866,19 +3026,13 @@ class PayrollCalculationTests(unittest.TestCase):
                 "destination": "DAV2",
                 "rate": "200.00",
                 "eligible": True,
-            },
-            {
-                "driver_id": 1,
-                "driver_key": "id:1",
-                "driver_name": "Review Driver",
-                "payroll_date": "2026-09-30",
-                "ism_no": "ISM-REFERENCE-ONLY",
-                "origin": "DAV1",
-                "destination": "PLAS",
-                "rate": None,
-                "eligible": False,
-                "issue": "REFERENCE ONLY – NOT PAYABLE",
-                "reference_only": True,
+                "reference_trip_id": 12,
+                "reference_trip_ism_no": "ISM-REFERENCE-ONLY",
+                "reference_trip_date": "2026-09-30",
+                "reference_trip_origin": "DAV1",
+                "reference_trip_destination": "PLAS",
+                "reference_match_status": "Fallback Reference",
+                "reference_trip_note": "Latest previous trip according to records",
             },
             {
                 "driver_id": 1,
@@ -2907,7 +3061,7 @@ class PayrollCalculationTests(unittest.TestCase):
             "status": "draft",
             "trips": trips,
             "drivers": drivers,
-            "issues": [trips[2]],
+            "issues": [trips[1]],
             "cash_advances": [],
             "audit_history": [],
         }
@@ -2919,7 +3073,14 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertIn("Trips requiring review", paragraph_texts)
         self.assertEqual(paragraph_texts.count("ISM-REVIEW-ONLY"), 1)
         self.assertEqual(paragraph_texts.count("ISM-PAYABLE-01"), 1)
-        self.assertEqual(paragraph_texts.count("ISM-REFERENCE-ONLY"), 1)
+        self.assertEqual(
+            sum("ISM-REFERENCE-ONLY" in text for text in paragraph_texts),
+            1,
+        )
+        self.assertTrue(any(
+            "Latest previous trip according to records" in text
+            for text in paragraph_texts
+        ))
         self.assertNotIn("Cash advance details", paragraph_texts)
         self.assertNotIn("Overdraft transaction history", paragraph_texts)
         self.assertNotIn("Opening overdraft", paragraph_texts)
@@ -2945,7 +3106,17 @@ class PayrollCalculationTests(unittest.TestCase):
                 "remarks": "Payroll deduction",
             }],
         }
-        trips = []
+        trips = [{
+            "driver_id": 1,
+            "driver_key": "id:1",
+            "driver_name": "Adjustment Driver",
+            "payroll_date": "2026-10-15",
+            "ism_no": "ISM-ADJUSTMENT",
+            "origin": "DAV1",
+            "destination": "DAV2",
+            "rate": "1000.00",
+            "eligible": True,
+        }]
         report = {
             "status": "draft",
             "trips": trips,

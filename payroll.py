@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as datetime_time, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -186,6 +186,190 @@ class PayrollService:
     def _trip_date(trip: dict[str, Any]) -> str | None:
         return trip.get("shipment_date") or trip.get("trip_date") or trip.get("record_date")
 
+    @classmethod
+    def _trip_sort_key(
+        cls, trip: dict[str, Any]
+    ) -> tuple[datetime, tuple[int, int | str]] | None:
+        trip_date = cls._trip_date(trip)
+        if not trip_date:
+            return None
+        value = str(trip_date).strip()
+        try:
+            timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                timestamp = datetime.combine(date.fromisoformat(value), datetime_time.min)
+            except ValueError:
+                return None
+        if "T" not in value and " " not in value:
+            for time_value in (trip.get("time_out"), trip.get("time_in")):
+                if not time_value:
+                    continue
+                try:
+                    timestamp = datetime.combine(
+                        timestamp.date(), datetime_time.fromisoformat(str(time_value))
+                    )
+                    break
+                except ValueError:
+                    continue
+        if timestamp.tzinfo is not None:
+            timestamp = timestamp.astimezone(timezone.utc).replace(tzinfo=None)
+
+        trip_id = trip.get("trip_id")
+        if trip_id is None:
+            trip_id = trip.get("id")
+        try:
+            trip_id_key: tuple[int, int | str] = (1, int(trip_id))
+        except (TypeError, ValueError):
+            trip_id_key = (0, str(trip_id or ""))
+        return timestamp, trip_id_key
+
+    @classmethod
+    def _trip_day(cls, trip: dict[str, Any]) -> str | None:
+        sort_key = cls._trip_sort_key(trip)
+        return sort_key[0].date().isoformat() if sort_key else None
+
+    @staticmethod
+    def _trip_id(trip: dict[str, Any]) -> Any:
+        return trip.get("trip_id") if trip.get("trip_id") is not None else trip.get("id")
+
+    @staticmethod
+    def _trip_completion_issue(trip: dict[str, Any]) -> str | None:
+        excluded_statuses = {
+            "cancelled",
+            "canceled",
+            "invalid",
+            "void",
+            "deleted",
+            "incomplete",
+            "not complete",
+            "not completed",
+            "pending",
+            "in progress",
+            "awaiting arrival",
+            "awaiting verification",
+        }
+        for field in ("status", "trip_status", "completion_status"):
+            status = " ".join(str(trip.get(field) or "").casefold().split())
+            if (
+                status in excluded_statuses
+                or "cancelled" in status
+                or "canceled" in status
+                or "incomplete" in status
+            ):
+                return "Trip is cancelled, invalid, or incomplete"
+        revenue_status = str(trip.get("revenue_status") or "").casefold()
+        if revenue_status in {"cancelled", "canceled", "invalid", "void", "deleted"}:
+            return "Trip is cancelled, invalid, or incomplete"
+        for field in ("completed", "is_completed"):
+            value = trip.get(field)
+            if value is False or str(value).strip().casefold() in {"false", "0", "no"}:
+                return "Trip is cancelled, invalid, or incomplete"
+        return None
+
+    @staticmethod
+    def _route_location_key(value: Any) -> str:
+        canonical = canonical_warehouse_code(value)
+        if canonical:
+            return canonical
+        return " ".join(str(value or "").split()).casefold()
+
+    @staticmethod
+    def _resolve_trip_driver(
+        trip: dict[str, Any],
+        drivers_by_id: dict[str, dict[str, Any]],
+        drivers_by_name: dict[str, list[dict[str, Any]]],
+        drivers_by_last_name: dict[str, list[dict[str, Any]]],
+    ) -> tuple[Any, str | None, str]:
+        trip_driver_id = trip.get("driver_id")
+        driver = drivers_by_id.get(str(trip_driver_id)) if trip_driver_id is not None else None
+        trip_driver_name = trip.get("driver_name") or trip.get("name")
+        name_key = _normalized_driver_name(trip_driver_name)
+        if driver is None and name_key:
+            matches = drivers_by_name.get(name_key, [])
+            if not matches and len(name_key.split()) == 1:
+                matches = drivers_by_last_name.get(name_key.strip(".,"), [])
+            if len(matches) == 1:
+                driver = matches[0]
+        driver_id = driver.get("id") if driver else trip_driver_id
+        driver_name = (driver or {}).get("name") or trip_driver_name
+        driver_key = (
+            f"id:{driver_id}" if driver_id is not None
+            else f"name:{_normalized_driver_name(driver_name or 'Unassigned driver')}"
+        )
+        return driver_id, driver_name, driver_key
+
+    @classmethod
+    def _is_reference_candidate(cls, trip: dict[str, Any]) -> bool:
+        trip_id = cls._trip_id(trip)
+        return bool(
+            trip_id is not None
+            and cls._trip_sort_key(trip)
+            and trip.get("origin")
+            and trip.get("destination")
+            and cls._trip_completion_issue(trip) is None
+        )
+
+    def _reference_assignment(
+        self,
+        trip: dict[str, Any],
+        driver_key: str,
+        candidates_by_driver: dict[str, list[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        assignment = {
+            "reference_trip_id": None,
+            "reference_trip_ism_no": None,
+            "reference_trip_date": None,
+            "reference_trip_origin": None,
+            "reference_trip_destination": None,
+            "reference_match_status": "No Reference Trip Found",
+            "reference_trip_note": None,
+        }
+        trip_id = self._trip_id(trip)
+        original_sort_key = self._trip_sort_key(trip)
+        if original_sort_key is None:
+            return assignment
+
+        candidates = [
+            candidate
+            for candidate in candidates_by_driver.get(driver_key, [])
+            if str(self._trip_id(candidate)) != str(trip_id)
+        ]
+        reverse_origin = self._route_location_key(trip.get("destination"))
+        reverse_destination = self._route_location_key(trip.get("origin"))
+        reverse_matches = [
+            candidate for candidate in candidates
+            if self._route_location_key(candidate.get("origin")) == reverse_origin
+            and self._route_location_key(candidate.get("destination")) == reverse_destination
+        ]
+        if reverse_matches:
+            reference = max(reverse_matches, key=self._trip_sort_key)
+            assignment["reference_match_status"] = "Reverse Route Matched"
+        else:
+            previous_trips = [
+                candidate for candidate in candidates
+                if (candidate_key := self._trip_sort_key(candidate)) is not None
+                and candidate_key < original_sort_key
+            ]
+            if not previous_trips:
+                return assignment
+            reference = max(previous_trips, key=self._trip_sort_key)
+            assignment["reference_match_status"] = "Fallback Reference"
+            assignment["reference_trip_note"] = (
+                "Latest previous trip according to records"
+            )
+
+        assignment.update(
+            {
+                "reference_trip_id": self._trip_id(reference),
+                "reference_trip_ism_no": reference.get("ism_no"),
+                "reference_trip_date": self._trip_day(reference),
+                "reference_trip_origin": reference.get("origin"),
+                "reference_trip_destination": reference.get("destination"),
+            }
+        )
+        return assignment
+
     def cash_advance_records(self) -> list[dict[str, Any]]:
         drivers_by_id = {
             str(driver["id"]): driver.get("name")
@@ -213,21 +397,27 @@ class PayrollService:
 
         period = self._get_period(start_date, end_date)
         drivers = self.manager.list_drivers()
+        trip_rows = self.manager.list_trips(include_fuel=False)
+        trips_by_id = {
+            str(trip.get("id")): trip
+            for trip in trip_rows
+            if trip.get("id") is not None
+        }
         if period and period.get("status") in {"reviewed", "finalized"}:
             saved_items = self._rows("payroll_items", {"payroll_period_id": period["id"]})
-            trips = saved_items
+            trips = [
+                dict(trip)
+                for trip in saved_items
+                if (trip_day := self._trip_day(trip)) is not None
+                and start_date <= trip_day <= end_date
+            ]
         else:
-            trip_rows = self.manager.list_trips(
-                include_fuel=False,
-                start_date=start_date,
-                end_date=end_date,
-            )
             trips = []
             for trip in trip_rows:
-                trip_date = self._trip_date(trip)
-                if not trip_date or not start_date <= str(trip_date) <= end_date:
+                trip_day = self._trip_day(trip)
+                if not trip_day or not start_date <= trip_day <= end_date:
                     continue
-                trip = {**trip, "payroll_date": trip_date}
+                trip = {**trip, "payroll_date": trip_day}
                 trips.append(trip)
 
         allowance_rows = self.manager.list_driver_pay_rates()
@@ -270,6 +460,24 @@ class PayrollService:
                 last_name_key = name_key.split()[-1].strip(".,")
                 if last_name_key:
                     drivers_by_last_name.setdefault(last_name_key, []).append(driver)
+        candidates_by_driver: dict[str, list[dict[str, Any]]] = {}
+        for candidate in trip_rows:
+            if not self._is_reference_candidate(candidate):
+                continue
+            candidate_driver_id, candidate_driver_name, candidate_driver_key = (
+                self._resolve_trip_driver(
+                    candidate,
+                    drivers_by_id,
+                    drivers_by_name,
+                    drivers_by_last_name,
+                )
+            )
+            if (
+                candidate_driver_id is None
+                and len(_normalized_driver_name(candidate_driver_name).split()) < 2
+            ):
+                continue
+            candidates_by_driver.setdefault(candidate_driver_key, []).append(candidate)
         period_status_by_id = {
             str(item["id"]): item.get("status")
             for item in self._rows("payroll_periods")
@@ -282,121 +490,45 @@ class PayrollService:
         }
         rows: list[dict[str, Any]] = []
         issues: list[dict[str, Any]] = []
-        reference_trip_by_driver: dict[str, dict[str, Any]] = {}
-        for trip in self.manager.list_trips(include_fuel=False):
-            trip_date = self._trip_date(trip)
-            if not trip_date or str(trip_date) >= start_date:
-                continue
-            if str(trip.get("status") or "").casefold() in {
-                "cancelled",
-                "canceled",
-                "invalid",
-                "void",
-                "deleted",
-            }:
-                continue
-
-            trip_driver_id = trip.get("driver_id")
-            driver_id = trip_driver_id if drivers_by_id.get(str(trip_driver_id)) else None
-            trip_driver_name = trip.get("driver_name") or trip.get("name")
-            name_key = _normalized_driver_name(trip_driver_name)
-            if driver_id is None and name_key:
-                matches = drivers_by_name.get(name_key, [])
-                if not matches and len(name_key.split()) == 1:
-                    last_name_key = name_key.strip(".,")
-                    matches = drivers_by_last_name.get(last_name_key, [])
-                if len(matches) == 1:
-                    driver_id = matches[0].get("id")
-
-            if driver_id is not None:
-                driver_key = f"id:{driver_id}"
-            elif trip_driver_id is not None:
-                driver_key = f"id:{trip_driver_id}"
-            elif name_key:
-                driver_key = f"name:{name_key}"
-            else:
-                continue
-
-            current = reference_trip_by_driver.get(driver_key)
-            if current is None or str(self._trip_date(current)) < str(trip_date):
-                reference_trip_by_driver[driver_key] = trip
-
-        for driver_key, reference_trip in reference_trip_by_driver.items():
-            trip_id = str(reference_trip.get("trip_id", reference_trip.get("id", "")))
-            if any(
-                str(row.get("trip_id", row.get("id", ""))) == trip_id
-                for row in rows
-            ):
-                continue
-            driver_id = reference_trip.get("driver_id")
-            if driver_id is None:
-                name_key = _normalized_driver_name(reference_trip.get("driver_name") or reference_trip.get("name"))
-                matches = drivers_by_name.get(name_key, [])
-                if not matches and len(name_key.split()) == 1:
-                    last_name_key = name_key.strip(".,")
-                    matches = drivers_by_last_name.get(last_name_key, [])
-                if len(matches) == 1:
-                    driver_id = matches[0].get("id")
-            if driver_id is not None and drivers_by_id.get(str(driver_id)):
-                driver_key = f"id:{driver_id}"
-            ref_driver_name = (
-                (drivers_by_id.get(str(driver_id)) or {}).get("name")
-                if driver_id is not None else None
-            ) or reference_trip.get("driver_name") or reference_trip.get("name") or "Unassigned driver"
-            classification = reference_trip.get("trip_classification")
-            rows.append(
-                {
-                    **reference_trip,
-                    "id": reference_trip.get("id"),
-                    "trip_id": trip_id or reference_trip.get("id"),
-                    "driver_id": driver_id,
-                    "driver_key": driver_key,
-                    "payroll_date": self._trip_date(reference_trip),
-                    "driver_name": ref_driver_name,
-                    "pallet_capacity": reference_trip.get("pallet_capacity"),
-                    "trip_classification": classification,
-                    "driver_allowance": None,
-                    "rate": None,
-                    "eligible": False,
-                    "issue": "REFERENCE ONLY – NOT PAYABLE",
-                    "reference_only": True,
-                }
-            )
 
         for trip in trips:
-            trip_id = str(trip.get("trip_id", trip.get("id", "")))
+            trip_id = str(self._trip_id(trip) or "")
             if period and period.get("status") in {"reviewed", "finalized"}:
                 row = dict(trip)
                 row["payroll_item_id"] = trip.get("id")
-                row["id"] = trip.get("trip_id")
+                row["id"] = self._trip_id(trip)
                 row.setdefault("driver_id", trip.get("driver_id"))
                 row.setdefault("driver_name", trip.get("driver_name"))
-                row.setdefault("payroll_date", trip.get("trip_date"))
+                row.setdefault("payroll_date", self._trip_day(trip))
                 row["rate"] = trip.get("rate")
                 row["driver_allowance"] = trip.get("rate")
                 row["trip_classification"] = trip.get("trip_classification")
-                row["driver_key"] = (
-                    f"id:{row['driver_id']}" if row.get("driver_id")
-                    else f"name:{' '.join(str(row.get('driver_name') or 'Unassigned driver').split()).casefold()}"
+                driver_id, driver_name, driver_key = self._resolve_trip_driver(
+                    row,
+                    drivers_by_id,
+                    drivers_by_name,
+                    drivers_by_last_name,
                 )
+                row["driver_id"] = driver_id
+                row["driver_name"] = driver_name or "Unassigned driver"
+                row["driver_key"] = driver_key
                 row["eligible"] = True
                 row["issue"] = None
+                live_trip = trips_by_id.get(str(row["id"]), row)
+                row.update(
+                    self._reference_assignment(
+                        live_trip, driver_key, candidates_by_driver
+                    )
+                )
                 rows.append(row)
                 continue
-            driver = drivers_by_id.get(str(trip.get("driver_id")))
-            if driver is None:
-                name_key = _normalized_driver_name(trip.get("driver_name"))
-                matches = drivers_by_name.get(name_key, [])
-                if not matches and len(name_key.split()) == 1:
-                    last_name_key = name_key.strip(".,")
-                    matches = drivers_by_last_name.get(last_name_key, [])
-                if len(matches) == 1:
-                    driver = matches[0]
-            driver_id = driver["id"] if driver else trip.get("driver_id")
-            driver_name = (driver or {}).get("name") or trip.get("driver_name")
-            driver_key = (
-                f"id:{driver_id}" if driver_id
-                else f"name:{' '.join(str(driver_name or 'Unassigned driver').split()).casefold()}"
+            if self._trip_completion_issue(trip):
+                continue
+            driver_id, driver_name, driver_key = self._resolve_trip_driver(
+                trip,
+                drivers_by_id,
+                drivers_by_name,
+                drivers_by_last_name,
             )
             classification = trip.get("trip_classification")
             capacity = trip.get("pallet_capacity")
@@ -428,6 +560,11 @@ class PayrollService:
                 "eligible": issue is None,
                 "issue": issue,
             }
+            row.update(
+                self._reference_assignment(
+                    trip, driver_key, candidates_by_driver
+                )
+            )
             if issue and issue != "REFERENCE ONLY – NOT PAYABLE":
                 issues.append(row)
             rows.append(row)
@@ -485,6 +622,8 @@ class PayrollService:
         summaries = []
         for driver in by_driver.values():
             valid_trips = [trip for trip in driver["trips"] if trip.get("eligible")]
+            if not valid_trips:
+                continue
             balance = max(
                 driver["opening_overdraft"] + driver["new_overdraft"]
                 - driver["overdraft_deductions"], Decimal("0.00")
@@ -510,6 +649,9 @@ class PayrollService:
                 "payroll_summaries", {"payroll_period_id": period["id"]}
             )
             if summary_rows:
+                eligible_driver_keys = {
+                    driver["driver_key"] for driver in summaries
+                }
                 summaries = [
                     {
                         **{
@@ -517,11 +659,13 @@ class PayrollService:
                             for key, value in row.items()
                         },
                         "overdraft_balance": row.get("remaining_overdraft", "0"),
+                        "driver_key": f"id:{row['driver_id']}",
                         "overdraft_transactions": by_driver.get(
-                            str(row["driver_id"]), {}
+                            f"id:{row['driver_id']}", {}
                         ).get("overdraft_transactions", []),
                     }
                     for row in summary_rows
+                    if f"id:{row['driver_id']}" in eligible_driver_keys
                 ]
         return {
             "period": period,

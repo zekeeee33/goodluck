@@ -6101,11 +6101,25 @@ function renderPayroll() {
 
   const drivers = report?.drivers || [];
   const allTrips = report?.trips || [];
-  const visibleTrips = payrollRows();
+  const qualifyingDriverKeys = new Set(drivers.map((driver) =>
+    driver.driver_key || `id:${driver.driver_id}`,
+  ));
+  const visibleTrips = payrollRows().filter((trip) =>
+    qualifyingDriverKeys.has(trip.driver_key || `id:${trip.driver_id}`),
+  );
+  const visibleIssues = (report?.issues || []).filter((trip) =>
+    qualifyingDriverKeys.has(trip.driver_key || `id:${trip.driver_id}`),
+  );
   const selectedDriver = state.payrollFilters.driver_id;
   const driverSummaries = drivers.filter((driver) =>
     !selectedDriver || String(driver.driver_id) === selectedDriver,
   );
+  const payrollFilterDrivers = drivers
+    .filter((driver) => driver.driver_id != null)
+    .map((driver) => ({
+      id: driver.driver_id,
+      name: driver.driver_name,
+    }));
   const totals = {
     gross: sumCurrency(driverSummaries, "gross_pay"),
     advances: sumCurrency(driverSummaries, "cash_advances"),
@@ -6157,6 +6171,20 @@ function renderPayroll() {
     ["trip_classification", "Trip Type", (value) => value ? capitalize(value) : "Review required"],
     ["driver_allowance", "Driver Allowance", (value) => value == null ? "Not payable" : formatCurrency(value)],
     ["truck_route_rate", "Truck Hauling Rate", displayTruckRate],
+    ["reference_trip_id", "Reference Trip", (value, trip) => {
+      if (value == null) return "No Reference Trip Found";
+      const label = trip.reference_trip_ism_no
+        ? `${escapeHtml(trip.reference_trip_ism_no)} · Trip #${escapeHtml(value)}`
+        : `Trip #${escapeHtml(value)}`;
+      const note = trip.reference_trip_note
+        ? `<small>${escapeHtml(trip.reference_trip_note)}</small>`
+        : "";
+      return `${label}${note}`;
+    }],
+    ["reference_trip_date", "Reference Date"],
+    ["reference_trip_origin", "Reference Origin"],
+    ["reference_trip_destination", "Reference Destination"],
+    ["reference_match_status", "Reference Status"],
     ["issue", "Review"],
   ];
   const origins = [...new Set(allTrips.map((trip) => trip.origin).filter(Boolean))].sort();
@@ -6223,7 +6251,7 @@ function renderPayroll() {
         <button class="button button-primary" type="submit">Generate Report</button>
       </form>
       <div class="payroll-filter-grid">
-        <label class="form-field"><span>Driver</span><select id="payroll-driver-filter">${payrollOptionMarkup(state.data.drivers, selectedDriver, "id", "driver", "name")}</select></label>
+        <label class="form-field"><span>Driver</span><select id="payroll-driver-filter">${payrollOptionMarkup(payrollFilterDrivers, selectedDriver, "id", "driver", "name")}</select></label>
         <label class="form-field"><span>Search ISM number</span><input id="payroll-ism-filter" type="search" placeholder="Search ISM" value="${escapeHtml(state.payrollFilters.ism_no)}" /></label>
         <label class="form-field"><span>Origin</span><select id="payroll-origin-filter"><option value="">All origins</option>${origins.map((origin) => `<option ${origin === state.payrollFilters.origin ? "selected" : ""} value="${escapeHtml(origin)}">${escapeHtml(origin)}</option>`).join("")}</select></label>
         <label class="form-field"><span>Destination</span><select id="payroll-destination-filter"><option value="">All destinations</option>${destinations.map((destination) => `<option ${destination === state.payrollFilters.destination ? "selected" : ""} value="${escapeHtml(destination)}">${escapeHtml(destination)}</option>`).join("")}</select></label>
@@ -6244,7 +6272,7 @@ function renderPayroll() {
         ${status === "reviewed" ? '<label class="settlement-toggle"><input id="settle-overdraft" type="checkbox" /> Settle overdraft from payable amount</label><button class="button button-primary" data-action="payroll-finalize" type="button">Finalize Payroll</button>' : ""}
       </div>
     </section>
-    ${report?.issues?.length ? `<section class="panel payroll-issues"><div class="panel-heading"><div><p class="eyebrow">REQUIRES REVIEW</p><h2>${formatNumber(report.issues.length)} trips need attention</h2></div></div><p class="page-description">These trips are excluded from earnings. Resolve the origin, destination, route, or duplicate-payroll issue shown for each trip in the Trips data.</p>${tableMarkup(report.issues, tripColumns, null, { empty: "No review issues" })}</section>` : ""}
+    ${visibleIssues.length ? `<section class="panel payroll-issues"><div class="panel-heading"><div><p class="eyebrow">REQUIRES REVIEW</p><h2>${formatNumber(visibleIssues.length)} trips need attention</h2></div></div><p class="page-description">These trips are excluded from earnings. Resolve the origin, destination, route, or duplicate-payroll issue shown for each trip in the Trips data.</p>${tableMarkup(visibleIssues, tripColumns, null, { empty: "No review issues" })}</section>` : ""}
     <section class="panel payroll-advances cash-advance-panel">
       <div class="panel-heading"><div><p class="eyebrow">CASH ADVANCES</p><h2>Add cash advance</h2></div></div>
       ${isDraft ? `<form id="cash-advance-form" class="payroll-entry-form cash-advance-form">

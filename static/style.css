@@ -1497,6 +1497,13 @@ tbody tr:hover { background: var(--table-hover); }
   .trip-report-preview .trip-driver-route-summary-table td { overflow-wrap: anywhere; }
   .trip-report-preview .trip-report-summary-table th,
   .trip-report-preview .trip-report-summary-table td { overflow-wrap: anywhere; }
+  .payroll-page .payroll-filter-grid,
+  .payroll-page .payroll-advances { display: none !important; }
+  .payroll-page .payroll-driver-details > .payroll-driver-body { display: block !important; }
+  .payroll-page .table-wrap { overflow: visible !important; }
+  .payroll-page table { min-width: 0 !important; width: 100% !important; table-layout: fixed; font-size: 6.5pt; }
+  .payroll-page th,
+  .payroll-page td { overflow-wrap: anywhere; padding: 2px !important; }
   .panel, .stat-card { box-shadow: none; }
   body { background: white; color: black; }
 }

@@ -202,9 +202,14 @@ def build_payroll_pdf_report(
     def trip_key(trip: dict[str, Any]) -> str:
         return str(trip.get("driver_key") or f"id:{trip.get('driver_id')}")
 
+    eligible_driver_keys = {
+        trip_key(trip) for trip in trips if trip.get("eligible")
+    }
     summary_drivers: list[dict[str, Any]] = []
     for driver in drivers:
         driver_key = driver.get("driver_key") or f"id:{driver.get('driver_id')}"
+        if driver_key not in eligible_driver_keys:
+            continue
         eligible_count = sum(
             bool(trip.get("eligible")) and trip_key(trip) == driver_key
             for trip in trips
@@ -377,6 +382,10 @@ def build_payroll_pdf_report(
     review_trip_widths = [
         available_width * weight / 100 for weight in (10, 15, 14, 12, 12, 12, 12, 13)
     ]
+    visible_review_issues = [
+        trip for trip in report.get("issues", [])
+        if trip_key(trip) in eligible_driver_keys
+    ]
     review_trip_rows = [[
         cell(trip.get("payroll_date")),
         cell(trip.get("driver_name")),
@@ -386,7 +395,7 @@ def build_payroll_pdf_report(
         cell(_money(trip.get("rate")), right_style),
         cell(_money(trip.get("truck_route_rate")), right_style),
         cell(trip.get("issue") or "Needs review"),
-    ] for trip in report.get("issues", [])]
+    ] for trip in visible_review_issues]
     add_section(
         story,
         "Trips requiring review",
@@ -447,12 +456,35 @@ def build_payroll_pdf_report(
         driver_trips = [
             trip for trip in trips
             if trip_key(trip) == driver_key
-            and (trip.get("eligible") or trip.get("reference_only"))
+            and trip.get("eligible")
         ]
+        def reference_trip_cell(trip: dict[str, Any]) -> Paragraph:
+            reference_id = trip.get("reference_trip_id")
+            if reference_id is None:
+                return Paragraph("No Reference Trip Found", small_style)
+            reference_name = trip.get("reference_trip_ism_no")
+            reference_label = (
+                f"{_text(reference_name)} · Trip #{_text(reference_id)}"
+                if reference_name else f"Trip #{_text(reference_id)}"
+            )
+            reference_route = (
+                f"{_text(trip.get('reference_trip_origin'))} to "
+                f"{_text(trip.get('reference_trip_destination'))}"
+            )
+            reference_lines = [
+                reference_label,
+                f"{_text(trip.get('reference_trip_date'))} · {reference_route}",
+                _text(trip.get("reference_match_status")),
+            ]
+            if trip.get("reference_trip_note"):
+                reference_lines.append(_text(trip.get("reference_trip_note")))
+            return Paragraph("<br/>".join(reference_lines), small_style)
+
         earnings_rows = [[
             cell(trip.get("payroll_date")),
             cell(trip.get("ism_no")),
             cell(f"{trip.get('origin') or '—'} to {trip.get('destination') or '—'}"),
+            reference_trip_cell(trip),
             cell(
                 f"{trip['pallet_capacity']} pallets"
                 if trip.get("pallet_capacity") is not None else "Review required"
@@ -470,11 +502,11 @@ def build_payroll_pdf_report(
             header_style,
         )
         earnings_headers = [
-            "Date", "ISM Number", "Route", "Capacity", "Trip type",
-            "Driver allowance", "Status",
+            "Date", "ISM Number", "Original route", "Reference trip",
+            "Capacity", "Trip type", "Driver allowance", "Status",
         ]
         earnings_widths = [
-            available_width * weight / 100 for weight in (12, 16, 23, 12, 10, 14, 13)
+            available_width * weight / 100 for weight in (9, 12, 16, 25, 9, 8, 11, 10)
         ]
         story.append(make_table(
             earnings_headers,

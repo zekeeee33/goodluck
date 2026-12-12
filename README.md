@@ -57,7 +57,9 @@ and ownership migrations, plus
 [`supabase_driver_allowance_matrix_migration.sql`](./Sql%20snippets/supabase_driver_allowance_matrix_migration.sql),
 and, if needed,
 [`rename_jovany_to_jovanie_mayores.sql`](./Sql%20snippets/rename_jovany_to_jovanie_mayores.sql)
-for the global driver-name correction. It adds a per-trip driver-allowance
+for the global driver-name correction. If the broad trailer-based asset mapping
+is also used, run this exact ISM mapping after it so trip-specific equipment
+assignments are not overwritten. It adds a per-trip driver-allowance
 override, updates only exact ISM matches, and creates
 separate payable trip rows for matching MUA528 entries listed under both Juit
 Tado and Raymon Bañas. The worksheet labels "Juit Tado" and "Jose Aspacio Jr."
@@ -469,7 +471,7 @@ search text.
 ## Payroll setup and workflow
 
 After creating the fleet/trips tables, run
-[`supabase_payroll_migration.sql`](./supabase_payroll_migration.sql) in the
+[`supabase_payroll_migration.sql`](./Sql%20snippets/supabase_payroll_migration.sql) in the
 Supabase SQL Editor. This adds payroll periods, immutable reviewed trip/rate
 snapshots, driver summaries, cash advances, overdraft transactions, and audit
 history. Payroll uses the existing trip and driver IDs and does not copy or
@@ -509,6 +511,8 @@ values if trips or route rules later change. Cash advances must be recorded befo
 review; overdrafts are recorded as explicit opening/new ledger entries and are
 never inferred from negative pay. Overdraft settlement is separately confirmed
 at finalization. Claims are shown as Coming Soon and do not affect pay.
+Finalized payroll summaries include only drivers with trips in that period.
+Rerun the updated payroll migration for existing projects to apply this filter.
 After applying `supabase_payroll_migration.sql`, run
 [`supabase_generated_payroll_migration.sql`](./Sql%20snippets/supabase_generated_payroll_migration.sql)
 to enable the administrator-only Generated Payroll archive. Each successful

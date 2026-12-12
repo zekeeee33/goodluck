@@ -3388,9 +3388,26 @@ def _payroll_export_data(
         and (not filters["origin"] or trip.get("origin") == filters["origin"])
         and (not filters["destination"] or trip.get("destination") == filters["destination"])
     ]
+    qualifying_driver_keys = {
+        str(trip.get("driver_key") or f"id:{trip.get('driver_id')}")
+        for trip in trips
+        if trip.get("eligible")
+    }
+    trips = [
+        trip for trip in trips
+        if str(trip.get("driver_key") or f"id:{trip.get('driver_id')}")
+        in qualifying_driver_keys
+    ]
     drivers = [
         driver for driver in report.get("drivers", [])
-        if not filters["driver_id"] or str(driver.get("driver_id")) == filters["driver_id"]
+        if (
+            str(driver.get("driver_key") or f"id:{driver.get('driver_id')}")
+            in qualifying_driver_keys
+            and (
+                not filters["driver_id"]
+                or str(driver.get("driver_id")) == filters["driver_id"]
+            )
+        )
     ]
     visible_filters = dict(filters)
     selected_driver = next(
