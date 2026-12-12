@@ -1293,6 +1293,28 @@ def build_payroll_excel_report(
             Decimal("0.00"),
         )
 
+    def reference_trip_text(trip: dict[str, Any]) -> str:
+        reference_id = trip.get("reference_trip_id")
+        if reference_id is None:
+            return "No Reference Trip Found"
+        reference_name = trip.get("reference_trip_ism_no")
+        reference_label = (
+            f"{reference_name} · Trip #{reference_id}"
+            if reference_name else f"Trip #{reference_id}"
+        )
+        reference_route = (
+            f"{trip.get('reference_trip_origin') or '—'} to "
+            f"{trip.get('reference_trip_destination') or '—'}"
+        )
+        lines = [
+            reference_label,
+            f"{trip.get('reference_trip_date') or '—'} · {reference_route}",
+            str(trip.get("reference_match_status") or ""),
+        ]
+        if trip.get("reference_trip_note"):
+            lines.append(str(trip["reference_trip_note"]))
+        return "\n".join(line for line in lines if line)
+
     summary_drivers = []
     for driver in drivers:
         driver_key = driver.get("driver_key") or f"id:{driver.get('driver_id')}"
@@ -1370,15 +1392,16 @@ def build_payroll_excel_report(
     trip_headers = [
         "Date", "Driver Name", "ISM Number", "Origin", "Destination",
         "Trailer Capacity", "Trip Type", "Driver Trip Allowance",
-        "Truck Hauling Rate", "Review",
+        "Truck Hauling Rate", "Reference Trip", "Review",
     ]
     trip_fields = [
         "payroll_date", "driver_name", "ism_no", "origin", "destination",
         "pallet_capacity", "trip_classification", "driver_allowance",
-        "truck_route_rate", "issue",
+        "truck_route_rate", "reference_trip", "issue",
     ]
     trip_rows = [[
-        Decimal(str(trip[field])) if field in {"driver_allowance", "truck_route_rate"} and trip.get(field) is not None
+        reference_trip_text(trip) if field == "reference_trip"
+        else Decimal(str(trip[field])) if field in {"driver_allowance", "truck_route_rate"} and trip.get(field) is not None
         else trip.get(field)
         for field in trip_fields
     ] for trip in trips]
@@ -1463,7 +1486,8 @@ def build_payroll_excel_report(
         driver_sheet.page_margins.bottom = 0.35
         driver_sheet.sheet_view.zoomScale = 85
         for column, width in {
-            "A": 15, "B": 17, "C": 18, "D": 18, "E": 15, "F": 24,
+            "A": 15, "B": 17, "C": 24, "D": 34, "E": 15, "F": 14,
+            "G": 17, "H": 16,
         }.items():
             driver_sheet.column_dimensions[column].width = width
 
@@ -1536,8 +1560,8 @@ def build_payroll_excel_report(
         ]
         payslip_section(10, "EARNINGS BREAKDOWN", 1, 8)
         earnings_headers = [
-            "Date", "ISM Number", "Origin", "Destination", "Capacity",
-            "Trip Type", "Driver Allowance", "Review",
+            "Date", "ISM Number", "Original Route", "Reference Trip",
+            "Capacity", "Trip Type", "Driver Allowance", "Review",
         ]
         for column, header in enumerate(earnings_headers, start=1):
             cell = driver_sheet.cell(row=11, column=column, value=header)
@@ -1549,8 +1573,8 @@ def build_payroll_excel_report(
             values = [
                 _excel_cell_value("payroll_date", trip.get("payroll_date")),
                 trip.get("ism_no"),
-                trip.get("origin"),
-                trip.get("destination"),
+                f"{trip.get('origin') or '—'} to {trip.get('destination') or '—'}",
+                reference_trip_text(trip),
                 (
                     f"{trip['pallet_capacity']} pallets"
                     if trip.get("pallet_capacity") is not None else "Review required"
@@ -1568,7 +1592,7 @@ def build_payroll_excel_report(
                 cell.alignment = Alignment(
                     vertical="center",
                     horizontal="right" if column == 7 else "left",
-                    wrap_text=column in {4, 8},
+                    wrap_text=column in {3, 4, 8},
                 )
                 if row_index % 2 == 0:
                     cell.fill = alternate_fill
@@ -1576,7 +1600,7 @@ def build_payroll_excel_report(
                     cell.number_format = currency_format
                 if column == 1 and isinstance(value, date):
                     cell.number_format = "yyyy-mm-dd"
-            driver_sheet.row_dimensions[row_index].height = 18
+            driver_sheet.row_dimensions[row_index].height = 42
         if not driver_trips:
             driver_sheet.merge_cells("A12:H12")
             empty_cell = driver_sheet.cell(

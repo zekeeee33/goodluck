@@ -90,7 +90,7 @@ insert into pg_temp.trip_log_import_source (
 
     ('2026-12-01', '32290672', '2026-12-01', null, '01:22',
      'DAV1', 'GENSAN', '50P ROYAL KASALO FULLS', null,
-     'LAS 2006', 'NOLITO SAMARCA', 'MUA548'),
+     'LAS 2006', 'NOLITO SAMARCA', 'MUB285'),
     ('2026-12-01', '32290669', '2026-12-01', null, '02:19',
      'DAV1', 'GENSAN', '46P ROYAL LITRO FULLS', null,
      'LAO 9202', 'GERALD MEDIODIA', 'MUA518'),

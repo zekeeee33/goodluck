@@ -96,7 +96,7 @@ insert into pg_temp.trip_real_mapping (
     ('32308431', 'James Arabella', 'NJI1502', 'MUB106', 46, 900, false),
     ('32290172', 'Nolito Samarca', 'LAS2006', 'MUA548', 46, 1100, false),
     ('32290146', 'Nolito Samarca', 'LAS2006', 'MUA548', 46, 1100, false),
-    ('32290672', 'Nolito Samarca', 'LAS2006', 'MUA548', 46, 200, false),
+    ('32290672', 'Nolito Samarca', 'LAS2006', 'MUB285', 50, 1100, false),
     ('32290775', 'Nolito Samarca', 'LAS2006', 'MUA548', 46, 1100, false),
     ('32290890', 'Nolito Samarca', 'LAS2006', 'MUA548', 46, 900, false),
     ('32290612', 'Nolito Samarca', 'LAS2006', 'MUA548', 46, 900, false),

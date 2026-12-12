@@ -181,6 +181,7 @@ begin
         left join public.payroll_items pi
           on pi.driver_id = d.id and pi.payroll_period_id = p_period_id
         group by d.id, d.name
+        having count(pi.id) > 0
     loop
         balance_before := greatest(
             summary_row.overdraft_credits - summary_row.overdraft_debits, 0
