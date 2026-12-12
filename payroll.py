@@ -17,6 +17,7 @@ LONG_ROUTES = {
     frozenset(("GENSAN", "PLAS")),
     frozenset(("GENSAN", "DAV1")),
 }
+REFERENCE_ONLY_NOT_PAYABLE = "REFERENCE ONLY – NOT PAYABLE"
 
 
 def _normalized_driver_name(value: Any) -> str:
@@ -565,9 +566,53 @@ class PayrollService:
                     trip, driver_key, candidates_by_driver
                 )
             )
-            if issue and issue != "REFERENCE ONLY – NOT PAYABLE":
+            if issue and issue != REFERENCE_ONLY_NOT_PAYABLE:
                 issues.append(row)
             rows.append(row)
+
+        existing_trip_ids = {
+            str(trip_id)
+            for row in rows
+            if (trip_id := self._trip_id(row)) is not None
+        }
+        reference_only_ids: set[str] = set()
+        for payroll_trip in rows:
+            if not payroll_trip.get("eligible"):
+                continue
+            reference_trip_id = payroll_trip.get("reference_trip_id")
+            if reference_trip_id is None:
+                continue
+            reference_id = str(reference_trip_id)
+            if reference_id in existing_trip_ids or reference_id in reference_only_ids:
+                continue
+            reference_trip = trips_by_id.get(reference_id)
+            if reference_trip is None:
+                continue
+            reference_only = {
+                **reference_trip,
+                "id": reference_trip_id,
+                "driver_id": payroll_trip.get("driver_id"),
+                "driver_key": payroll_trip["driver_key"],
+                "driver_name": payroll_trip["driver_name"],
+                "payroll_date": self._trip_day(reference_trip),
+                "trip_classification": (
+                    reference_trip.get("trip_classification")
+                    or trip_classification(
+                        reference_trip.get("origin"),
+                        reference_trip.get("destination"),
+                    )
+                ),
+                "driver_allowance": "0.00",
+                "rate": "0.00",
+                "eligible": False,
+                "issue": REFERENCE_ONLY_NOT_PAYABLE,
+                "reference_only": True,
+            }
+            rows.append(reference_only)
+            reference_only_ids.add(reference_id)
+        rows.sort(
+            key=lambda row: self._trip_sort_key(row) or (datetime.max, (0, ""))
+        )
 
         by_driver: dict[str, dict[str, Any]] = {}
         for driver in drivers:

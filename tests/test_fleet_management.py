@@ -1500,8 +1500,11 @@ class PayrollCalculationTests(unittest.TestCase):
                 "driver_id": 1,
                 "shipment_date": "2026-11-14",
                 "time_out": "11:00",
+                "ism_no": "ISM-REFERENCE",
                 "origin": "GENSAN",
                 "destination": "DAV2",
+                "pallet_capacity": 46,
+                "trip_classification": "long",
             },
             {
                 "id": 20,
@@ -1565,7 +1568,15 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertEqual(original["reference_trip_destination"], "DAV2")
         self.assertEqual(original["reference_match_status"], "Reverse Route Matched")
         self.assertIsNone(original["reference_trip_note"])
+        reference_only = next(
+            trip for trip in report["trips"] if trip.get("reference_only")
+        )
+        self.assertEqual(reference_only["id"], 8)
+        self.assertEqual(reference_only["payroll_date"], "2026-11-14")
+        self.assertEqual(reference_only["issue"], "REFERENCE ONLY – NOT PAYABLE")
+        self.assertFalse(reference_only["eligible"])
         self.assertEqual([driver["driver_name"] for driver in report["drivers"]], ["Jane Doe"])
+        self.assertEqual(report["drivers"][0]["total_trips"], 1)
         self.assertEqual(report["drivers"][0]["gross_pay"], "900.00")
 
     def test_payroll_reference_fallback_uses_latest_previous_trip_and_excludes_future(self):
@@ -1671,6 +1682,14 @@ class PayrollCalculationTests(unittest.TestCase):
         report = {
             "trips": [
                 {"id": 1, "driver_id": 1, "driver_key": "id:1", "eligible": True},
+                {
+                    "id": 3,
+                    "driver_id": 1,
+                    "driver_key": "id:1",
+                    "eligible": False,
+                    "reference_only": True,
+                    "issue": "REFERENCE ONLY – NOT PAYABLE",
+                },
                 {"id": 2, "driver_id": 2, "driver_key": "id:2", "eligible": False},
             ],
             "drivers": [
@@ -1684,7 +1703,7 @@ class PayrollCalculationTests(unittest.TestCase):
             {"driver_id": "", "ism_no": "", "origin": "", "destination": ""},
         )
 
-        self.assertEqual([trip["id"] for trip in trips], [1])
+        self.assertEqual([trip["id"] for trip in trips], [1, 3])
         self.assertEqual([driver["driver_name"] for driver in drivers], ["Trip Driver"])
 
     def test_payroll_finalization_skips_drivers_without_period_trips(self):
@@ -3014,6 +3033,89 @@ class PayrollCalculationTests(unittest.TestCase):
             app_js.split('if (button.dataset.action === "retry"', 1)[1],
         )
 
+    def test_payroll_excel_includes_reference_trip_in_payslip_and_trip_details(self):
+        from excel_report import build_payroll_excel_report
+
+        trip = {
+            "id": 50,
+            "driver_id": 1,
+            "driver_key": "id:1",
+            "driver_name": "Payroll Reference Driver",
+            "payroll_date": "2026-10-01",
+            "ism_no": "ISM-ORIGINAL",
+            "origin": "DAV2",
+            "destination": "GENSAN",
+            "pallet_capacity": 46,
+            "trip_classification": "long",
+            "driver_allowance": "900.00",
+            "eligible": True,
+            "reference_trip_id": 12,
+            "reference_trip_ism_no": "ISM-REFERENCE",
+            "reference_trip_date": "2026-09-30",
+            "reference_trip_origin": "GENSAN",
+            "reference_trip_destination": "DAV2",
+            "reference_match_status": "Reverse Route Matched",
+        }
+        reference_only_trip = {
+            **trip,
+            "id": 12,
+            "payroll_date": "2026-09-30",
+            "ism_no": "ISM-REFERENCE",
+            "origin": "GENSAN",
+            "destination": "DAV2",
+            "driver_allowance": "0.00",
+            "rate": "0.00",
+            "eligible": False,
+            "reference_only": True,
+            "issue": "REFERENCE ONLY – NOT PAYABLE",
+        }
+        driver = {
+            "driver_id": 1,
+            "driver_key": "id:1",
+            "driver_name": "Payroll Reference Driver",
+            "gross_pay": "900.00",
+            "net_before_overdraft": "900.00",
+            "final_net_pay": "900.00",
+            "cash_advances": "0.00",
+            "overdraft_transactions": [],
+        }
+        workbook_stream = build_payroll_excel_report(
+            {
+                "status": "draft",
+                "trips": [trip, reference_only_trip],
+                "drivers": [driver],
+                "issues": [],
+                "cash_advances": [],
+                "audit_history": [],
+            },
+            [trip, reference_only_trip],
+            [driver],
+            "2026-10-01",
+            "2026-10-15",
+            {},
+        )
+        workbook = load_workbook(workbook_stream, data_only=True)
+
+        payslip_name = next(
+            name for name in workbook.sheetnames
+            if name.startswith("Payslip Payroll Reference")
+        )
+        payslip = workbook[payslip_name]
+        self.assertEqual(payslip["C11"].value, "Original Route")
+        self.assertEqual(payslip["D11"].value, "Reference Trip")
+        self.assertIn("ISM-REFERENCE · Trip #12", payslip["D12"].value)
+        self.assertIn("Reverse Route Matched", payslip["D12"].value)
+        self.assertEqual(payslip["D13"].value, "Used as reference trip")
+        self.assertEqual(payslip["H13"].value, "REFERENCE ONLY – NOT PAYABLE")
+        self.assertEqual(
+            workbook["Trip Details"]["J6"].value,
+            payslip["D12"].value,
+        )
+        self.assertEqual(
+            workbook["Trip Details"]["J7"].value,
+            "Used as reference trip",
+        )
+
     def test_payroll_pdf_omits_empty_adjustments_and_review_trips_from_payslip(self):
         trips = [
             {
@@ -3085,6 +3187,75 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertNotIn("Overdraft transaction history", paragraph_texts)
         self.assertNotIn("Opening overdraft", paragraph_texts)
         self.assertNotIn("Net before overdraft", paragraph_texts)
+
+    def test_payroll_pdf_includes_reference_only_trip_as_nonpayable_line(self):
+        payable_trip = {
+            "driver_id": 1,
+            "driver_key": "id:1",
+            "driver_name": "Reference Driver",
+            "payroll_date": "2026-12-07",
+            "ism_no": "ISM-PAYABLE",
+            "origin": "DAV2",
+            "destination": "GENSAN",
+            "pallet_capacity": 50,
+            "trip_classification": "long",
+            "driver_allowance": "1100.00",
+            "eligible": True,
+            "reference_trip_id": 12,
+            "reference_trip_ism_no": "ISM-REFERENCE",
+            "reference_trip_date": "2026-12-05",
+            "reference_trip_origin": "GENSAN",
+            "reference_trip_destination": "DAV2",
+            "reference_match_status": "Reverse Route Matched",
+        }
+        reference_trip = {
+            "driver_id": 1,
+            "driver_key": "id:1",
+            "driver_name": "Reference Driver",
+            "payroll_date": "2026-12-05",
+            "ism_no": "ISM-REFERENCE",
+            "origin": "GENSAN",
+            "destination": "DAV2",
+            "pallet_capacity": 50,
+            "trip_classification": "long",
+            "driver_allowance": "0.00",
+            "rate": "0.00",
+            "eligible": False,
+            "reference_only": True,
+            "issue": "REFERENCE ONLY – NOT PAYABLE",
+        }
+        trips = [payable_trip, reference_trip]
+        driver = {
+            "driver_id": 1,
+            "driver_key": "id:1",
+            "driver_name": "Reference Driver",
+            "gross_pay": "1100.00",
+            "cash_advances": "0.00",
+            "net_before_overdraft": "1100.00",
+            "final_net_pay": "1100.00",
+            "overdraft_transactions": [],
+        }
+
+        paragraph_texts = self.build_payroll_pdf_paragraph_texts(
+            {
+                "status": "draft",
+                "trips": trips,
+                "drivers": [driver],
+                "cash_advances": [],
+                "audit_history": [],
+            },
+            trips,
+            [driver],
+        )
+
+        self.assertIn("Used as reference trip", paragraph_texts)
+        self.assertIn("REFERENCE ONLY – NOT PAYABLE", paragraph_texts)
+        self.assertEqual(
+            sum("ISM-REFERENCE" in text for text in paragraph_texts),
+            2,
+        )
+        self.assertIn("PHP 1,100.00", paragraph_texts)
+        self.assertIn("PHP 0.00", paragraph_texts)
 
     def test_payroll_pdf_includes_nonzero_advance_and_overdraft_details(self):
         driver = {

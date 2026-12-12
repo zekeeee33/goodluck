@@ -6172,6 +6172,7 @@ function renderPayroll() {
     ["driver_allowance", "Driver Allowance", (value) => value == null ? "Not payable" : formatCurrency(value)],
     ["truck_route_rate", "Truck Hauling Rate", displayTruckRate],
     ["reference_trip_id", "Reference Trip", (value, trip) => {
+      if (trip.reference_only) return "Used as reference trip";
       if (value == null) return "No Reference Trip Found";
       const label = trip.reference_trip_ism_no
         ? `${escapeHtml(trip.reference_trip_ism_no)} · Trip #${escapeHtml(value)}`

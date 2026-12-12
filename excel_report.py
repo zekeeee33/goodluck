@@ -1294,6 +1294,8 @@ def build_payroll_excel_report(
         )
 
     def reference_trip_text(trip: dict[str, Any]) -> str:
+        if trip.get("reference_only"):
+            return "Used as reference trip"
         reference_id = trip.get("reference_trip_id")
         if reference_id is None:
             return "No Reference Trip Found"

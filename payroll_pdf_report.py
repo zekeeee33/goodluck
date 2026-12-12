@@ -456,9 +456,11 @@ def build_payroll_pdf_report(
         driver_trips = [
             trip for trip in trips
             if trip_key(trip) == driver_key
-            and trip.get("eligible")
+            and (trip.get("eligible") or trip.get("reference_only"))
         ]
         def reference_trip_cell(trip: dict[str, Any]) -> Paragraph:
+            if trip.get("reference_only"):
+                return Paragraph("Used as reference trip", small_style)
             reference_id = trip.get("reference_trip_id")
             if reference_id is None:
                 return Paragraph("No Reference Trip Found", small_style)
