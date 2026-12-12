@@ -316,6 +316,7 @@ class PayrollService:
         trip: dict[str, Any],
         driver_key: str,
         candidates_by_driver: dict[str, list[dict[str, Any]]],
+        period_start: date,
     ) -> dict[str, Any]:
         assignment = {
             "reference_trip_id": None,
@@ -327,38 +328,24 @@ class PayrollService:
             "reference_trip_note": None,
         }
         trip_id = self._trip_id(trip)
-        original_sort_key = self._trip_sort_key(trip)
-        if original_sort_key is None:
+        trip_origin = self._route_location_key(trip.get("origin"))
+        if not trip_origin:
             return assignment
 
-        candidates = [
+        period_start_key = datetime.combine(period_start, datetime_time.min)
+        reference_candidates = [
             candidate
             for candidate in candidates_by_driver.get(driver_key, [])
-            if str(self._trip_id(candidate)) != str(trip_id)
+            if self._trip_id(candidate) is not None
+            and str(self._trip_id(candidate)) != str(trip_id)
+            and (candidate_key := self._trip_sort_key(candidate)) is not None
+            and candidate_key[0] < period_start_key
+            and self._route_location_key(candidate.get("destination")) == trip_origin
         ]
-        reverse_origin = self._route_location_key(trip.get("destination"))
-        reverse_destination = self._route_location_key(trip.get("origin"))
-        reverse_matches = [
-            candidate for candidate in candidates
-            if self._route_location_key(candidate.get("origin")) == reverse_origin
-            and self._route_location_key(candidate.get("destination")) == reverse_destination
-        ]
-        if reverse_matches:
-            reference = max(reverse_matches, key=self._trip_sort_key)
-            assignment["reference_match_status"] = "Reverse Route Matched"
-        else:
-            previous_trips = [
-                candidate for candidate in candidates
-                if (candidate_key := self._trip_sort_key(candidate)) is not None
-                and candidate_key < original_sort_key
-            ]
-            if not previous_trips:
-                return assignment
-            reference = max(previous_trips, key=self._trip_sort_key)
-            assignment["reference_match_status"] = "Fallback Reference"
-            assignment["reference_trip_note"] = (
-                "Latest previous trip according to records"
-            )
+        if not reference_candidates:
+            return assignment
+        reference = max(reference_candidates, key=self._trip_sort_key)
+        assignment["reference_match_status"] = "Reverse Route Matched"
 
         assignment.update(
             {
@@ -515,12 +502,6 @@ class PayrollService:
                 row["driver_key"] = driver_key
                 row["eligible"] = True
                 row["issue"] = None
-                live_trip = trips_by_id.get(str(row["id"]), row)
-                row.update(
-                    self._reference_assignment(
-                        live_trip, driver_key, candidates_by_driver
-                    )
-                )
                 rows.append(row)
                 continue
             if self._trip_completion_issue(trip):
@@ -561,11 +542,6 @@ class PayrollService:
                 "eligible": issue is None,
                 "issue": issue,
             }
-            row.update(
-                self._reference_assignment(
-                    trip, driver_key, candidates_by_driver
-                )
-            )
             if issue and issue != REFERENCE_ONLY_NOT_PAYABLE:
                 issues.append(row)
             rows.append(row)
@@ -575,11 +551,36 @@ class PayrollService:
             for row in rows
             if (trip_id := self._trip_id(row)) is not None
         }
+        rows_by_driver: dict[str, list[dict[str, Any]]] = {}
+        eligible_rows_by_driver: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            row.update({
+                "reference_trip_id": None,
+                "reference_trip_ism_no": None,
+                "reference_trip_date": None,
+                "reference_trip_origin": None,
+                "reference_trip_destination": None,
+                "reference_match_status": "No Reference Trip Found",
+                "reference_trip_note": None,
+            })
+            rows_by_driver.setdefault(row["driver_key"], []).append(row)
+            if row.get("eligible"):
+                eligible_rows_by_driver.setdefault(row["driver_key"], []).append(row)
+
         reference_only_ids: set[str] = set()
-        for payroll_trip in rows:
-            if not payroll_trip.get("eligible"):
+        for driver_key, driver_rows in rows_by_driver.items():
+            first_trip = min(
+                driver_rows,
+                key=lambda row: self._trip_sort_key(row) or (datetime.max, (0, "")),
+            )
+            first_trip.update(
+                self._reference_assignment(
+                    first_trip, driver_key, candidates_by_driver, start
+                )
+            )
+            if driver_key not in eligible_rows_by_driver:
                 continue
-            reference_trip_id = payroll_trip.get("reference_trip_id")
+            reference_trip_id = first_trip.get("reference_trip_id")
             if reference_trip_id is None:
                 continue
             reference_id = str(reference_trip_id)
@@ -588,11 +589,12 @@ class PayrollService:
             reference_trip = trips_by_id.get(reference_id)
             if reference_trip is None:
                 continue
+            payroll_trip = eligible_rows_by_driver[driver_key][0]
             reference_only = {
                 **reference_trip,
                 "id": reference_trip_id,
-                "driver_id": payroll_trip.get("driver_id"),
-                "driver_key": payroll_trip["driver_key"],
+                "driver_id": payroll_trip["driver_id"],
+                "driver_key": driver_key,
                 "driver_name": payroll_trip["driver_name"],
                 "payroll_date": self._trip_day(reference_trip),
                 "trip_classification": (
