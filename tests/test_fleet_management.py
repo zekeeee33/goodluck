@@ -1488,6 +1488,15 @@ class PayrollCalculationTests(unittest.TestCase):
                 "driver_allowance": "900.00",
             },
             {
+                "id": 52,
+                "driver_id": 1,
+                "shipment_date": "2026-11-15",
+                "time_out": "18:00",
+                "origin": "DAV1",
+                "destination": "PLAS",
+                "driver_allowance": "200.00",
+            },
+            {
                 "id": 4,
                 "driver_id": 1,
                 "shipment_date": "2026-11-14",
@@ -1575,11 +1584,13 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertEqual(reference_only["payroll_date"], "2026-11-14")
         self.assertEqual(reference_only["issue"], "REFERENCE ONLY – NOT PAYABLE")
         self.assertFalse(reference_only["eligible"])
+        later_trip = next(trip for trip in report["trips"] if trip["id"] == 52)
+        self.assertIsNone(later_trip["reference_trip_id"])
         self.assertEqual([driver["driver_name"] for driver in report["drivers"]], ["Jane Doe"])
-        self.assertEqual(report["drivers"][0]["total_trips"], 1)
-        self.assertEqual(report["drivers"][0]["gross_pay"], "900.00")
+        self.assertEqual(report["drivers"][0]["total_trips"], 2)
+        self.assertEqual(report["drivers"][0]["gross_pay"], "1100.00")
 
-    def test_payroll_reference_fallback_uses_latest_previous_trip_and_excludes_future(self):
+    def test_payroll_reference_uses_latest_preperiod_destination_match(self):
         from payroll import PayrollService
 
         trip_rows = [
@@ -1605,6 +1616,20 @@ class PayrollCalculationTests(unittest.TestCase):
                 "shipment_date": "2026-11-14",
                 "origin": "PLAS",
                 "destination": "DAV1",
+            },
+            {
+                "id": 6,
+                "driver_id": 1,
+                "shipment_date": "2026-11-13",
+                "origin": "GENSAN",
+                "destination": "DAV2",
+            },
+            {
+                "id": 7,
+                "driver_id": 1,
+                "shipment_date": "2026-11-14",
+                "origin": "PLAS",
+                "destination": "DAV2",
             },
             {
                 "id": 20,
@@ -1646,13 +1671,19 @@ class PayrollCalculationTests(unittest.TestCase):
         report = service.report("2026-11-15", "2026-11-15")
         original = next(trip for trip in report["trips"] if trip["id"] == 50)
 
-        self.assertEqual(original["reference_trip_id"], 8)
+        self.assertEqual(original["reference_trip_id"], 7)
         self.assertEqual(original["reference_trip_origin"], "PLAS")
-        self.assertEqual(original["reference_trip_destination"], "DAV1")
-        self.assertEqual(original["reference_match_status"], "Fallback Reference")
+        self.assertEqual(original["reference_trip_destination"], "DAV2")
+        self.assertEqual(original["reference_match_status"], "Reverse Route Matched")
+        self.assertIsNone(original["reference_trip_note"])
+        reference_only = next(
+            trip for trip in report["trips"] if trip.get("reference_only")
+        )
+        self.assertEqual(reference_only["id"], 7)
+        self.assertFalse(reference_only["eligible"])
         self.assertEqual(
-            original["reference_trip_note"],
-            "Latest previous trip according to records",
+            reference_only["issue"],
+            "REFERENCE ONLY – NOT PAYABLE",
         )
         self.assertEqual([driver["driver_name"] for driver in report["drivers"]], ["Jane Doe"])
 
@@ -1668,7 +1699,15 @@ class PayrollCalculationTests(unittest.TestCase):
                 "destination": "GENSAN",
             },
             "id:1",
-            {},
+            {
+                "id:1": [{
+                    "id": 11,
+                    "shipment_date": "2026-11-14",
+                    "origin": "GENSAN",
+                    "destination": "PLAS",
+                }],
+            },
+            period_date("2026-11-15", "Start date"),
         )
 
         self.assertIsNone(assignment["reference_trip_id"])
@@ -3033,7 +3072,7 @@ class PayrollCalculationTests(unittest.TestCase):
             app_js.split('if (button.dataset.action === "retry"', 1)[1],
         )
 
-    def test_payroll_excel_includes_reference_trip_in_payslip_and_trip_details(self):
+    def test_payroll_excel_omits_reference_columns_and_keeps_nonpayable_line(self):
         from excel_report import build_payroll_excel_report
 
         trip = {
@@ -3102,19 +3141,15 @@ class PayrollCalculationTests(unittest.TestCase):
         )
         payslip = workbook[payslip_name]
         self.assertEqual(payslip["C11"].value, "Original Route")
-        self.assertEqual(payslip["D11"].value, "Reference Trip")
-        self.assertIn("ISM-REFERENCE · Trip #12", payslip["D12"].value)
-        self.assertIn("Reverse Route Matched", payslip["D12"].value)
-        self.assertEqual(payslip["D13"].value, "Used as reference trip")
-        self.assertEqual(payslip["H13"].value, "REFERENCE ONLY – NOT PAYABLE")
-        self.assertEqual(
-            workbook["Trip Details"]["J6"].value,
-            payslip["D12"].value,
+        self.assertEqual(payslip["D11"].value, "Capacity")
+        self.assertEqual(payslip["G11"].value, "Review")
+        self.assertEqual(payslip["C12"].value, "DAV2 to GENSAN")
+        self.assertEqual(payslip["G13"].value, "REFERENCE ONLY – NOT PAYABLE")
+        self.assertNotIn(
+            "Reference Trip",
+            [payslip.cell(row=11, column=column).value for column in range(1, 8)],
         )
-        self.assertEqual(
-            workbook["Trip Details"]["J7"].value,
-            "Used as reference trip",
-        )
+        self.assertEqual(workbook["Trip Details"]["J5"].value, "Review")
 
     def test_payroll_pdf_omits_empty_adjustments_and_review_trips_from_payslip(self):
         trips = [
@@ -3175,12 +3210,9 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertIn("Trips requiring review", paragraph_texts)
         self.assertEqual(paragraph_texts.count("ISM-REVIEW-ONLY"), 1)
         self.assertEqual(paragraph_texts.count("ISM-PAYABLE-01"), 1)
-        self.assertEqual(
-            sum("ISM-REFERENCE-ONLY" in text for text in paragraph_texts),
-            1,
-        )
-        self.assertTrue(any(
-            "Latest previous trip according to records" in text
+        self.assertFalse(any(
+            "ISM-REFERENCE-ONLY" in text
+            or "Latest previous trip according to records" in text
             for text in paragraph_texts
         ))
         self.assertNotIn("Cash advance details", paragraph_texts)
@@ -3248,11 +3280,12 @@ class PayrollCalculationTests(unittest.TestCase):
             [driver],
         )
 
-        self.assertIn("Used as reference trip", paragraph_texts)
         self.assertIn("REFERENCE ONLY – NOT PAYABLE", paragraph_texts)
+        self.assertNotIn("Reference trip", paragraph_texts)
+        self.assertNotIn("No Reference Trip Found", paragraph_texts)
         self.assertEqual(
             sum("ISM-REFERENCE" in text for text in paragraph_texts),
-            2,
+            1,
         )
         self.assertIn("PHP 1,100.00", paragraph_texts)
         self.assertIn("PHP 0.00", paragraph_texts)

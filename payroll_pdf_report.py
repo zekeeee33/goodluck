@@ -458,35 +458,10 @@ def build_payroll_pdf_report(
             if trip_key(trip) == driver_key
             and (trip.get("eligible") or trip.get("reference_only"))
         ]
-        def reference_trip_cell(trip: dict[str, Any]) -> Paragraph:
-            if trip.get("reference_only"):
-                return Paragraph("Used as reference trip", small_style)
-            reference_id = trip.get("reference_trip_id")
-            if reference_id is None:
-                return Paragraph("No Reference Trip Found", small_style)
-            reference_name = trip.get("reference_trip_ism_no")
-            reference_label = (
-                f"{_text(reference_name)} · Trip #{_text(reference_id)}"
-                if reference_name else f"Trip #{_text(reference_id)}"
-            )
-            reference_route = (
-                f"{_text(trip.get('reference_trip_origin'))} to "
-                f"{_text(trip.get('reference_trip_destination'))}"
-            )
-            reference_lines = [
-                reference_label,
-                f"{_text(trip.get('reference_trip_date'))} · {reference_route}",
-                _text(trip.get("reference_match_status")),
-            ]
-            if trip.get("reference_trip_note"):
-                reference_lines.append(_text(trip.get("reference_trip_note")))
-            return Paragraph("<br/>".join(reference_lines), small_style)
-
         earnings_rows = [[
             cell(trip.get("payroll_date")),
             cell(trip.get("ism_no")),
             cell(f"{trip.get('origin') or '—'} to {trip.get('destination') or '—'}"),
-            reference_trip_cell(trip),
             cell(
                 f"{trip['pallet_capacity']} pallets"
                 if trip.get("pallet_capacity") is not None else "Review required"
@@ -504,11 +479,11 @@ def build_payroll_pdf_report(
             header_style,
         )
         earnings_headers = [
-            "Date", "ISM Number", "Original route", "Reference trip",
-            "Capacity", "Trip type", "Driver allowance", "Status",
+            "Date", "ISM Number", "Original route", "Capacity",
+            "Trip type", "Driver allowance", "Status",
         ]
         earnings_widths = [
-            available_width * weight / 100 for weight in (9, 12, 16, 25, 9, 8, 11, 10)
+            available_width * weight / 100 for weight in (10, 14, 30, 11, 10, 13, 12)
         ]
         story.append(make_table(
             earnings_headers,
