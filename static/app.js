@@ -3100,8 +3100,15 @@ function dispatchMovementCard(movement, mode) {
         <button class="button button-secondary" type="submit">Send correction request</button>
       </form>`;
   }
-  if (isAdmin && mode === "completed" && movement.status === "completed") {
-    actions += `<button class="button button-secondary button-small" type="button" data-action="dispatch-delete-completed" data-id="${escapeHtml(movement.id)}" data-trip-id="${escapeHtml(movement.canonical_trip_id)}">Delete completed trip</button>`;
+  if (isAdmin) {
+    const completedTrip = movement.status === "completed" && movement.canonical_trip_id;
+    actions += `
+      <button class="button button-secondary button-small" type="button"
+        data-action="dispatch-delete-movement"
+        data-id="${escapeHtml(movement.id)}"
+        data-trip-id="${escapeHtml(movement.canonical_trip_id || "")}">
+        ${completedTrip ? "Delete completed trip" : "Delete movement"}
+      </button>`;
   }
   return `<article class="panel dispatch-movement-card">
     <div class="dispatch-movement-heading">
@@ -4408,12 +4415,13 @@ async function refreshDispatcherDispatchView() {
   await loadDispatchWorkflow({ force: true });
 }
 
-async function deleteCompletedDispatchMovement(button) {
+async function deleteDispatchMovement(button) {
   const movementId = button.dataset.id;
   const tripId = button.dataset.tripId;
-  if (!movementId || !tripId || !window.confirm(
-    `Delete completed trip #${tripId}, its dispatch movement, audit history, and uploaded documents? This cannot be undone. Trips referenced by payroll or other protected financial records cannot be deleted.`,
-  )) return;
+  const confirmation = tripId
+    ? `Delete completed trip #${tripId}, its dispatch movement, audit history, and uploaded documents? This cannot be undone. Trips referenced by payroll or other protected financial records cannot be deleted.`
+    : "Delete this dispatch movement, its audit history, and uploaded documents? This cannot be undone.";
+  if (!movementId || !window.confirm(confirmation)) return;
 
   button.disabled = true;
   try {
@@ -4421,18 +4429,20 @@ async function deleteCompletedDispatchMovement(button) {
       `/api/dispatch/movements/${encodeURIComponent(movementId)}`,
       { method: "DELETE" },
     );
-    removeResourceRecord("trips", result.trip_id);
+    if (result.trip_id) {
+      removeResourceRecord("trips", result.trip_id);
+    }
     if (state.dispatch.page > 1 && state.dispatch.movements.length === 1) {
       state.dispatch.page -= 1;
     }
     state.dispatch.loaded = false;
     await loadDispatchWorkflow({ force: true });
     showToast(
-      result.warning || "Completed trip deleted.",
+      result.warning || result.message || (tripId ? "Completed trip deleted." : "Movement deleted."),
       result.warning ? "error" : "success",
     );
   } catch (error) {
-    showToast(error.message || "Could not delete the completed trip.", "error");
+    showToast(error.message || "Could not delete the movement.", "error");
     if (button.isConnected) button.disabled = false;
   }
 }
@@ -8534,8 +8544,8 @@ view.addEventListener("click", async (event) => {
     loadDispatchWorkflow({ force: true });
     return;
   }
-  if (button.dataset.action === "dispatch-delete-completed") {
-    deleteCompletedDispatchMovement(button);
+  if (button.dataset.action === "dispatch-delete-movement") {
+    deleteDispatchMovement(button);
     return;
   }
   if (button.dataset.action === "dispatch-correction-toggle") {

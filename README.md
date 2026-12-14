@@ -154,9 +154,13 @@ is recorded for each administrator. Admins can filter, open, and mark their
 notifications as read. The notification center refreshes unread counts every
 12 seconds while the app is open.
 
-Run [`supabase_dispatch_completed_trip_deletion_migration.sql`](./supabase_dispatch_completed_trip_deletion_migration.sql)
+Run [`supabase_dispatch_completed_trip_deletion_migration.sql`](./Sql%20snippets/supabase_dispatch_completed_trip_deletion_migration.sql)
 after the location-dispatch, payroll, and revenue migrations to allow
 administrators to delete completed dispatch trips.
+Then run
+[`supabase_dispatch_movement_admin_deletion_migration.sql`](./Sql%20snippets/supabase_dispatch_movement_admin_deletion_migration.sql)
+to allow administrators to delete movements from any dispatch queue. Completed
+trips remain protected when payroll or other financial records reference them.
 
 ## Directional truck route rates
 
