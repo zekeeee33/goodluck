@@ -603,6 +603,12 @@ JavaScript, then writes the production stylesheet to
 `static/tailwind.generated.css`, which Flask serves from the existing `/static/`
 path.
 
+Static files with a `?v=` query parameter are served with a one-year immutable
+cache lifetime. Update that version whenever the referenced asset changes.
+HTML pages and API responses remain uncached. Text and JSON responses are
+compressed when the browser supports it. The sign-in and application screens
+use the smaller WebP logo in `static/glfs-logo.webp`.
+
 Install the frontend build dependencies and generate the stylesheet before
 deploying changes to the Tailwind source:
 

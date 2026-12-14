@@ -5,6 +5,7 @@ import csv
 import json
 import logging
 import math
+import mimetypes
 import os
 import re
 import secrets
@@ -19,6 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, Response, g, jsonify, redirect, request, send_file, send_from_directory, session, stream_with_context, url_for
+from flask_compress import Compress
 from dotenv import dotenv_values
 from PIL import Image, UnidentifiedImageError
 from supabase import Client, ClientOptions, create_client
@@ -47,6 +49,8 @@ from trip_report_utils import (
     summarize_trip_records,
 )
 
+mimetypes.add_type("image/webp", ".webp")
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -58,6 +62,8 @@ app.config["DOCUMENT_IMAGE_MAX_BYTES"] = int(
 app.config["MAX_CONTENT_LENGTH"] = max(
     16 * 1024 * 1024, app.config["DOCUMENT_IMAGE_MAX_BYTES"] + 1024 * 1024
 )
+app.config["COMPRESS_STREAMS"] = False
+Compress(app)
 app.config["DOCUMENT_IMAGE_BUCKET"] = os.environ.get(
     "DOCUMENT_IMAGE_BUCKET", "fleet-trip-documents"
 )
@@ -471,10 +477,10 @@ def enforce_authentication() -> Any:
 
 @app.after_request
 def set_auth_cookies(response: Any) -> Any:
-    if request.path.startswith("/api/") or request.path in {
-        "/", "/static/index.html", "/static/app.js", "/static/style.css",
-    }:
+    if request.path.startswith("/api/") or request.path in {"/", "/static/index.html"}:
         response.headers["Cache-Control"] = "no-store"
+    elif request.path.startswith("/static/") and request.args.get("v"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     auth_tokens = getattr(g, "auth_tokens", None)
     secure = _secure_cookies()
     if auth_tokens is not None:
@@ -528,6 +534,21 @@ def handle_method_not_allowed(_error: Any) -> tuple[Any, int]:
 @app.errorhandler(413)
 def handle_request_too_large(_error: Any) -> tuple[Any, int]:
     return _json_error("The uploaded image exceeds the request size limit.", 413)
+
+
+@app.after_request
+def buffer_text_static_assets(response: Any) -> Any:
+    if (
+        request.endpoint == "static"
+        and request.method == "GET"
+        and response.status_code == 200
+        and not request.headers.get("Range")
+        and response.is_streamed
+        and response.mimetype in app.config["COMPRESS_MIMETYPES"]
+    ):
+        response.direct_passthrough = False
+        response.get_data()
+    return response
 
 
 @app.route("/")
