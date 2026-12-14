@@ -2264,7 +2264,7 @@ def finalize_dispatch_movement(movement_id: uuid.UUID) -> Any:
 @app.route("/api/dispatch/movements/<uuid:movement_id>", methods=["DELETE"])
 def delete_dispatch_movement(movement_id: uuid.UUID) -> Any:
     try:
-        result = _dispatch_rpc("delete_dispatch_movement", {
+        result = _dispatch_rpc("admin_delete_dispatch_movement", {
             "p_movement_id": str(movement_id),
         })
     except FleetManagementError as exc:

@@ -120,6 +120,11 @@ class TripDeletionTests(unittest.TestCase):
         dispatch_markup = app_js.split("function renderDispatchWorkflow()", 1)[1].split(
             "function tripRecordsQueryKey()", 1
         )[0]
+        movement_card_markup = app_js.split("function dispatchMovementCard", 1)[1].split(
+            "function dispatchCompletedMovementListItem", 1
+        )[0]
+        self.assertIn("if (isAdmin)", movement_card_markup)
+        self.assertIn('data-action="dispatch-delete-movement"', movement_card_markup)
         self.assertIn(
             '${tab === "completed" ? `${legacyRows}${tripDetailsDialogMarkup()}` : ""}',
             dispatch_markup,
@@ -137,7 +142,7 @@ class CompletedDispatchDeletionTests(unittest.TestCase):
         ), patch.object(web_app, "get_manager", return_value=manager), patch.object(
             web_app,
             "_dispatch_rpc",
-            return_value={"trip_id": 42, "document_paths": []},
+            return_value={"deleted": True, "trip_id": 42, "document_paths": []},
         ) as dispatch_rpc:
             client = web_app.app.test_client()
             with client.session_transaction() as browser_session:
@@ -151,9 +156,33 @@ class CompletedDispatchDeletionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["trip_id"], 42)
         dispatch_rpc.assert_called_once_with(
-            "delete_completed_dispatch_movement",
+            "admin_delete_dispatch_movement",
             {"p_movement_id": movement_id},
         )
+
+    def test_open_movement_delete_does_not_require_a_trip_id(self):
+        movement_id = "5dd630a5-832d-4c28-89bf-2bf84c725cc7"
+        manager = SimpleNamespace(client=Mock())
+        with patch.dict(
+            web_app.app.config,
+            {"TESTING": True, "TEST_AUTH_BYPASS": True},
+        ), patch.object(web_app, "get_manager", return_value=manager), patch.object(
+            web_app,
+            "_dispatch_rpc",
+            return_value={"deleted": True, "trip_id": None, "document_paths": []},
+        ):
+            client = web_app.app.test_client()
+            with client.session_transaction() as browser_session:
+                browser_session["csrf_token"] = "test-csrf-token"
+
+            response = client.delete(
+                f"/api/dispatch/movements/{movement_id}",
+                headers={"X-CSRF-Token": "test-csrf-token"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json["trip_id"])
+        self.assertEqual(response.json["message"], "Movement deleted.")
 
     def test_completed_dispatch_delete_warns_when_document_cleanup_fails(self):
         movement_id = "5dd630a5-832d-4c28-89bf-2bf84c725cc7"
@@ -167,6 +196,7 @@ class CompletedDispatchDeletionTests(unittest.TestCase):
             web_app,
             "_dispatch_rpc",
             return_value={
+                "deleted": True,
                 "trip_id": 42,
                 "document_paths": ["movement/departure/document.jpg"],
             },
@@ -182,6 +212,26 @@ class CompletedDispatchDeletionTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("documents could not be removed", response.json["warning"])
+
+    def test_movement_delete_migration_keeps_admin_and_financial_guards(self):
+        migration_path = os.path.join(
+            os.path.dirname(__file__),
+            "..",
+            "Sql snippets",
+            "supabase_dispatch_movement_admin_deletion_migration.sql",
+        )
+        with open(migration_path, encoding="utf-8") as migration_file:
+            migration = migration_file.read()
+
+        self.assertIn(
+            "if not public.dispatch_is_admin() then",
+            migration,
+        )
+        self.assertIn("delete from public.dispatch_movement_audit", migration)
+        self.assertIn("delete from public.dispatch_movements", migration)
+        self.assertIn("when foreign_key_violation then", migration)
+        self.assertIn("protected financial records", migration)
+        self.assertNotIn("Only completed trips can be deleted", migration)
 
 
 class AdminTripRecordsTests(unittest.TestCase):
@@ -2256,13 +2306,50 @@ class PayrollCalculationTests(unittest.TestCase):
 
             index_response = client.get("/")
             dispatch_response = client.get("/dispatcher/add-trip")
+            asset_response = client.get("/static/app.js?v=cache-policy-test")
+            compressed_asset_response = client.get(
+                "/static/app.js?v=cache-policy-test",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            ranged_asset_response = client.get(
+                "/static/app.js?v=cache-policy-test",
+                headers={"Accept-Encoding": "gzip", "Range": "bytes=0-9"},
+            )
+            logo_response = client.get("/static/glfs-logo.webp?v=logo-webp-1")
             self.assertEqual(index_response.headers["Cache-Control"], "no-store")
             self.assertEqual(
                 dispatch_response.headers["Cache-Control"],
                 "no-store",
             )
+            self.assertEqual(
+                asset_response.headers["Cache-Control"],
+                "public, max-age=31536000, immutable",
+            )
+            self.assertEqual(
+                compressed_asset_response.headers["Content-Encoding"],
+                "gzip",
+            )
+            self.assertLess(
+                compressed_asset_response.calculate_content_length(),
+                asset_response.calculate_content_length(),
+            )
+            self.assertEqual(ranged_asset_response.status_code, 206)
+            self.assertEqual(
+                ranged_asset_response.headers.get("Content-Range"),
+                f"bytes 0-9/{asset_response.calculate_content_length()}",
+            )
+            self.assertIsNone(ranged_asset_response.headers.get("Content-Encoding"))
+            self.assertEqual(logo_response.mimetype, "image/webp")
+            self.assertEqual(
+                logo_response.headers["Cache-Control"],
+                "public, max-age=31536000, immutable",
+            )
             index_response.close()
             dispatch_response.close()
+            asset_response.close()
+            compressed_asset_response.close()
+            ranged_asset_response.close()
+            logo_response.close()
 
     def test_payroll_get_route_is_not_claimed_by_generic_resource_routes(self):
         adapter = web_app.app.url_map.bind("127.0.0.1")
