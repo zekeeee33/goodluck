@@ -6269,22 +6269,6 @@ function renderPayroll() {
       </div>
     </section>
     ${visibleIssues.length ? `<section class="panel payroll-issues"><div class="panel-heading"><div><p class="eyebrow">REQUIRES REVIEW</p><h2>${formatNumber(visibleIssues.length)} trips need attention</h2></div></div><p class="page-description">These trips are excluded from earnings. Resolve the origin, destination, route, or duplicate-payroll issue shown for each trip in the Trips data.</p>${tableMarkup(visibleIssues, tripColumns, null, { empty: "No review issues" })}</section>` : ""}
-    <section class="panel payroll-advances cash-advance-panel">
-      <div class="panel-heading"><div><p class="eyebrow">CASH ADVANCES</p><h2>Add cash advance</h2></div></div>
-      ${isDraft ? `<form id="cash-advance-form" class="payroll-entry-form cash-advance-form">
-        <label class="form-field"><span>Driver</span><select name="driver_id" required><option value="">Select driver</option>${state.data.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)}</option>`).join("")}</select></label>
-        <label class="form-field"><span>Date</span><input name="advance_date" type="date" min="${escapeHtml(startDate)}" max="${escapeHtml(endDate)}" required /></label>
-        <label class="form-field"><span>Amount (₱)</span><input name="amount" type="number" min="0.01" step="0.01" required /></label>
-        <button class="button button-primary cash-advance-submit" type="submit">Add advance</button>
-        <details class="cash-advance-optional">
-          <summary>Reference or note (optional)</summary>
-          <div class="cash-advance-optional-fields">
-            <label class="form-field"><span>Reference</span><input name="reference" type="text" maxlength="100" /></label>
-            <label class="form-field"><span>Remarks</span><input name="remarks" type="text" maxlength="500" /></label>
-          </div>
-        </details>
-      </form>` : '<p class="page-description">Cash advances are locked after payroll review.</p>'}
-    </section>
     <section class="panel payroll-advances">
       <div class="panel-heading"><div><p class="eyebrow">OVERDRAFT LEDGER</p><h2>Record an approved overdraft transaction</h2></div></div>
       <form id="overdraft-form" class="payroll-entry-form">
@@ -6342,8 +6326,28 @@ function cashAdvanceRows() {
 function renderCashAdvanceRecords() {
   const records = cashAdvanceRows();
   const filters = state.cashAdvances.filters;
+  const startDate = state.payrollPeriod.start_date;
+  const endDate = state.payrollPeriod.end_date;
   return `<div class="payroll-page">
     ${header("CASH ADVANCES", "Cash Advance Records", "Find and review cash advances recorded through payroll.")}
+    <section class="panel payroll-advances cash-advance-panel">
+      <div class="panel-heading"><div><p class="eyebrow">CASH ADVANCES</p><h2>Add cash advance</h2></div></div>
+      <form id="cash-advance-form" class="payroll-entry-form cash-advance-form">
+        <label class="form-field"><span>Payroll start date</span><input name="start_date" type="date" value="${escapeHtml(startDate)}" /></label>
+        <label class="form-field"><span>Payroll end date</span><input name="end_date" type="date" value="${escapeHtml(endDate)}" /></label>
+        <label class="form-field"><span>Driver</span><select name="driver_id" required><option value="">Select driver</option>${state.data.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)}</option>`).join("")}</select></label>
+        <label class="form-field"><span>Date</span><input name="advance_date" type="date" min="${escapeHtml(startDate)}" max="${escapeHtml(endDate)}" required /></label>
+        <label class="form-field"><span>Amount (₱)</span><input name="amount" type="number" min="0.01" step="0.01" required /></label>
+        <button class="button button-primary cash-advance-submit" type="submit">Add advance</button>
+        <details class="cash-advance-optional">
+          <summary>Reference or note (optional)</summary>
+          <div class="cash-advance-optional-fields">
+            <label class="form-field"><span>Reference</span><input name="reference" type="text" maxlength="100" /></label>
+            <label class="form-field"><span>Remarks</span><input name="remarks" type="text" maxlength="500" /></label>
+          </div>
+        </details>
+      </form>
+    </section>
     <section class="panel payroll-period-bar">
       <form class="payroll-toolbar" id="cash-advance-record-filter-form">
         <label class="form-field"><span>Driver</span><select name="driver_id">
@@ -6368,6 +6372,7 @@ function renderCashAdvanceRecords() {
         ["remarks", "Note"],
         ["payroll_period_id", "Payroll period"],
         ["created_at", "Entered"],
+        ["_actions", "Action", (_value, row) => `<button class="icon-button delete-button" type="button" data-action="cash-advance-delete" data-id="${escapeHtml(row.id)}" aria-label="Delete cash advance">×</button>`],
       ], null, { empty: state.cashAdvances.records.length ? "No advances match these filters" : "No cash advance records have been entered" })}
     </section>
   </div>`;
@@ -7596,8 +7601,8 @@ async function submitPayrollForm(form) {
     if (form.id === "cash-advance-form") {
       values.driver_id = Number(values.driver_id);
       values.amount = Number(values.amount);
-      values.start_date = state.payrollPeriod.start_date;
-      values.end_date = state.payrollPeriod.end_date;
+      state.payrollPeriod.start_date = values.start_date;
+      state.payrollPeriod.end_date = values.end_date;
       await api("/api/payroll/cash-advances", { method: "POST", body: JSON.stringify(values) });
       state.cashAdvances.loaded = false;
       state.cashAdvances.records = [];
@@ -8208,6 +8213,23 @@ view.addEventListener("click", async (event) => {
   }
   if (button.dataset.action === "cash-advance-records-retry") {
     loadCashAdvanceRecords(true);
+    return;
+  }
+  if (button.dataset.action === "cash-advance-delete") {
+    const advanceId = button.dataset.id;
+    if (!window.confirm("Delete this cash advance? This cannot be undone.")) return;
+    button.disabled = true;
+    try {
+      await api(`/api/payroll/cash-advances/${encodeURIComponent(advanceId)}`, { method: "DELETE" });
+      state.cashAdvances.records = state.cashAdvances.records.filter(
+        (record) => String(record.id) !== String(advanceId),
+      );
+      showToast("Cash advance deleted.");
+      render();
+    } catch (error) {
+      showToast(error.message, "error");
+      button.disabled = false;
+    }
     return;
   }
   if (button.dataset.action === "completed-trip-add") {
