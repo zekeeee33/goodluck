@@ -1442,6 +1442,22 @@ class LoadCatalogIntegrationTests(unittest.TestCase):
 
 
 class PayrollCalculationTests(unittest.TestCase):
+    def test_payroll_arrival_day_uses_arrival_timestamp_or_legacy_overnight_rule(self):
+        from payroll import PayrollService
+
+        timestamp_trip = {
+            "shipment_date": "2026-12-30",
+            "time_in": "08:00",
+            "arrival_at": "2027-01-02T01:00:00+08:00",
+        }
+        legacy_overnight_trip = {
+            "shipment_date": "2026-12-30",
+            "time_out": "18:00",
+            "time_in": "08:00",
+        }
+        self.assertEqual(PayrollService._arrival_day(timestamp_trip), "2027-01-02")
+        self.assertEqual(PayrollService._arrival_day(legacy_overnight_trip), "2026-12-31")
+
     def build_payroll_pdf_paragraph_texts(
         self,
         report,
@@ -1489,6 +1505,32 @@ class PayrollCalculationTests(unittest.TestCase):
         self.assertIn('name="remarks"', form)
         self.assertIn("Reference or note (optional)", form)
         self.assertIn('type="submit">Add advance</button>', form)
+
+    def test_delete_cash_advance_removes_record_and_writes_audit_entry(self):
+        client = FakeSupabaseClient()
+        client.tables["cash_advances"] = [{
+            "id": 1,
+            "payroll_period_id": 10,
+            "advance_date": "2026-10-15",
+            "amount": "500.00",
+        }]
+        client.tables["payroll_periods"] = [{
+            "id": 10,
+            "start_date": "2026-10-01",
+            "end_date": "2026-10-31",
+            "status": "draft",
+        }]
+        client.tables["payroll_audit"] = []
+
+        manager = FleetManager(client=client)
+        deleted = manager.delete_cash_advance(1, "actor-1")
+
+        self.assertEqual(deleted["id"], 1)
+        self.assertEqual(client.tables["cash_advances"], [])
+        audit = client.tables["payroll_audit"]
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["action"], "cash_advance_deleted")
+
     def test_manifest_fields_are_extracted_from_reference_layout(self):
         text = """
         Shipment No. : GLL-4471

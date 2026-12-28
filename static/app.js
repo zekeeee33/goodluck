@@ -3866,8 +3866,8 @@ function renderTripReports() {
         </summary>
         <div class="trip-report-basic-filters" aria-label="Trip report options">
           <label class="form-field"><span>Report grouping</span><select data-trip-report-filter="report_type">${Object.entries(TRIP_REPORT_TYPES).map(([value, label]) => `<option value="${value}" ${report.report_type === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
-          <label class="form-field"><span>Shipment date from</span><input type="date" data-trip-report-filter="date_from" value="${escapeHtml(report.date_from)}" /></label>
-          <label class="form-field"><span>Shipment date to</span><input type="date" data-trip-report-filter="date_to" value="${escapeHtml(report.date_to)}" /></label>
+          <label class="form-field"><span>Arrival date from</span><input type="date" data-trip-report-filter="date_from" value="${escapeHtml(report.date_from)}" /></label>
+          <label class="form-field"><span>Arrival date to</span><input type="date" data-trip-report-filter="date_to" value="${escapeHtml(report.date_to)}" /></label>
           <label class="form-field"><span>Search</span><input type="search" data-trip-report-filter="search" value="${escapeHtml(report.search)}" placeholder="ISM, trip ID, driver, plate…" /></label>
         </div>
         <div class="trip-report-filters" aria-label="Additional trip report filters">

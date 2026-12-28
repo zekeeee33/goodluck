@@ -1408,6 +1408,29 @@ class FleetManager:
         filtered = rows if user_id is None else self._filter_owned_rows(rows, user_id)
         from payroll import trip_pay_rate
 
+        movement_ids = [row.get("dispatch_movement_id") for row in filtered]
+        trip_ids = [row.get("id") for row in filtered]
+        movements_by_id = {
+            str(movement["id"]): movement
+            for movement in self._select_by_values(
+                "dispatch_movements", "id,canonical_trip_id,arrival_at",
+                "id", movement_ids,
+            )
+        }
+        movements_by_trip = {
+            str(movement["canonical_trip_id"]): movement
+            for movement in self._select_by_values(
+                "dispatch_movements", "id,canonical_trip_id,arrival_at",
+                "canonical_trip_id", trip_ids,
+            )
+        }
+        for row in filtered:
+            movement = movements_by_id.get(str(row.get("dispatch_movement_id")))
+            if movement is None:
+                movement = movements_by_trip.get(str(row.get("id")))
+            if movement:
+                row["arrival_at"] = movement.get("arrival_at")
+
         rate_map = {
             (int(rate["pallet_capacity"]), str(rate["route_class"])): Decimal(
                 str(rate["allowance"])

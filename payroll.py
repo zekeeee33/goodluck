@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time as datetime_time, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -230,6 +230,38 @@ class PayrollService:
         sort_key = cls._trip_sort_key(trip)
         return sort_key[0].date().isoformat() if sort_key else None
 
+    @classmethod
+    def _arrival_day(cls, trip: dict[str, Any]) -> str | None:
+        arrival_at = trip.get("arrival_at")
+        if arrival_at:
+            value = str(arrival_at).strip()
+            try:
+                timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                try:
+                    return date.fromisoformat(value[:10]).isoformat()
+                except ValueError:
+                    return None
+            if timestamp.tzinfo is not None:
+                timestamp = timestamp.astimezone(timezone.utc).astimezone(
+                    timezone(timedelta(hours=8))
+                ).replace(tzinfo=None)
+            return timestamp.date().isoformat()
+
+        shipment_date = cls._trip_date(trip)
+        time_in = trip.get("time_in")
+        if not shipment_date or not time_in:
+            return None
+        try:
+            arrival_day = date.fromisoformat(str(shipment_date)[:10])
+            arrival_time = datetime_time.fromisoformat(str(time_in).strip())
+            departure_time = datetime_time.fromisoformat(str(trip.get("time_out") or "").strip()) if trip.get("time_out") else None
+        except ValueError:
+            return None
+        if departure_time is not None and arrival_time < departure_time:
+            arrival_day += timedelta(days=1)
+        return arrival_day.isoformat()
+
     @staticmethod
     def _trip_id(trip: dict[str, Any]) -> Any:
         return trip.get("trip_id") if trip.get("trip_id") is not None else trip.get("id")
@@ -402,7 +434,7 @@ class PayrollService:
         else:
             trips = []
             for trip in trip_rows:
-                trip_day = self._trip_day(trip)
+                trip_day = self._arrival_day(trip)
                 if not trip_day or not start_date <= trip_day <= end_date:
                     continue
                 trip = {**trip, "payroll_date": trip_day}
@@ -884,11 +916,10 @@ class PayrollService:
                 "Cash advances cannot be deleted from a finalized payroll period"
             )
 
-        response = self.execute(
-            self.client.table("cash_advances").delete().eq("id", advance_id).select("*")
+        self.execute(
+            self.client.table("cash_advances").delete().eq("id", advance_id)
         )
-        deleted_rows = response.data or []
-        if not deleted_rows:
+        if self._rows("cash_advances", {"id": advance_id}):
             raise FleetManagementError("Cash advance could not be deleted")
         self.execute(
             self.client.table("payroll_audit").insert(
@@ -904,7 +935,7 @@ class PayrollService:
                 }
             )
         )
-        return dict(deleted_rows[0])
+        return advance
 
     def add_overdraft(
         self,
