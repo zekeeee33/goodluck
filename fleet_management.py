@@ -1545,6 +1545,15 @@ class FleetManager:
             reference, actor_id,
         )
 
+    def delete_cash_advance(
+        self,
+        advance_id: int,
+        actor_id: str,
+    ) -> Dict[str, Any]:
+        from payroll import PayrollService
+
+        return PayrollService(self).delete_cash_advance(advance_id, actor_id)
+
     def add_overdraft(
         self,
         driver_id: int,

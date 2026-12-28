@@ -862,6 +862,50 @@ class PayrollService:
         )
         return advance
 
+    def delete_cash_advance(self, advance_id: int, actor_id: str) -> dict[str, Any]:
+        rows = self._rows("cash_advances", {"id": advance_id})
+        if not rows:
+            raise ValueError("Cash advance does not exist")
+        advance = dict(rows[0])
+        period = self._rows("payroll_periods", {"id": advance["payroll_period_id"]})
+        if not period:
+            raise ValueError("Payroll period does not exist")
+        if period[0].get("status") != "draft":
+            raise ValueError("Cash advances cannot be changed after payroll review")
+
+        advance_day = str(advance.get("advance_date") or "")
+        finalized_periods = self._rows("payroll_periods", {"status": "finalized"})
+        if any(
+            str(item.get("start_date", "")) <= advance_day
+            <= str(item.get("end_date", ""))
+            for item in finalized_periods
+        ):
+            raise ValueError(
+                "Cash advances cannot be deleted from a finalized payroll period"
+            )
+
+        response = self.execute(
+            self.client.table("cash_advances").delete().eq("id", advance_id).select("*")
+        )
+        deleted_rows = response.data or []
+        if not deleted_rows:
+            raise FleetManagementError("Cash advance could not be deleted")
+        self.execute(
+            self.client.table("payroll_audit").insert(
+                {
+                    "payroll_period_id": advance["payroll_period_id"],
+                    "actor_id": actor_id,
+                    "action": "cash_advance_deleted",
+                    "details": {
+                        "cash_advance_id": advance_id,
+                        "amount": str(advance.get("amount")),
+                        "advance_date": advance_day,
+                    },
+                }
+            )
+        )
+        return dict(deleted_rows[0])
+
     def add_overdraft(
         self,
         driver_id: int,

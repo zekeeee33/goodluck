@@ -3401,6 +3401,20 @@ def payroll_cash_advance_records() -> Any:
         return _json_error(str(exc), 503)
 
 
+@app.route("/api/payroll/cash-advances/<int:advance_id>", methods=["DELETE"])
+def payroll_cash_advance_delete(advance_id: int) -> Any:
+    try:
+        result = get_manager().delete_cash_advance(
+            advance_id=advance_id,
+            actor_id=str(g.current_user["id"]),
+        )
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+    except FleetManagementError as exc:
+        return _json_error(str(exc), 503)
+    return jsonify({"data": result})
+
+
 def _payroll_export_data(
     report: dict[str, Any],
     filters: dict[str, str],
