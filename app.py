@@ -391,7 +391,7 @@ def enforce_authentication() -> Any:
         if not expected or not supplied or not hmac.compare_digest(expected, supplied):
             return _json_error("Your session token is missing or expired. Refresh and try again.", 403)
 
-    public_endpoints = {"login_page", "auth_csrf", "auth_login", "auth_logout"}
+    public_endpoints = {"login_page", "auth_csrf", "auth_login", "auth_logout", "favicon"}
     if request.endpoint == "static" and request.path != "/static/index.html":
         return None
     if request.endpoint in public_endpoints:
@@ -575,6 +575,11 @@ def login_page() -> Any:
     if session.get("user_id"):
         return redirect(url_for("index"))
     return send_from_directory(STATIC_DIR, "login.html")
+
+
+@app.route("/favicon.ico")
+def favicon() -> Any:
+    return send_from_directory(STATIC_DIR, "glfs-logo.png")
 
 
 @app.route("/api/auth/csrf")
