@@ -10,18 +10,35 @@ from app import app as flask_app
 
 
 def app(environ, start_response):
-    path = environ.get("PATH_INFO", "")
-    function_prefix = "/api/index"
+    path = str(environ.get("PATH_INFO") or "")
+    script_name = str(environ.get("SCRIPT_NAME") or "")
+    original_path = path
 
-    if path == function_prefix:
+    prefixes = ("/api/index", "/api/index/")
+    if path in ("/api", "/api/", "/api/index", "/api/index/"):
         public_path = "/"
-    elif path.startswith(function_prefix + "/"):
-        public_path = path[len(function_prefix):] or "/"
+    elif path.startswith("/api/index/"):
+        public_path = path[len("/api/index"):] or "/"
+    elif script_name.startswith("/api/index"):
+        public_path = path or "/"
     else:
         public_path = path or "/"
 
+    if not public_path.startswith("/"):
+        public_path = f"/{public_path}"
+
     environ["SCRIPT_NAME"] = ""
     environ["PATH_INFO"] = public_path
+    if os.environ.get("VERCEL") and os.environ.get("VERCEL_PATH_DEBUG") == "1":
+        print(
+            "Vercel WSGI path:",
+            {
+                "original_path": original_path,
+                "script_name": script_name,
+                "public_path": public_path,
+            },
+            flush=True,
+        )
     return flask_app(environ, start_response)
 
 
