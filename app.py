@@ -366,6 +366,13 @@ def enforce_authentication() -> Any:
     if request.endpoint == "auth_logout" and request.method == "POST":
         return None
 
+    # Public resources must remain public even if a platform proxy preserves
+    # an internal function prefix in the WSGI path.
+    if request.path in {"/favicon.ico", "/static/glfs-logo.png"}:
+        return None
+    if request.path.endswith("/favicon.ico") and request.path.startswith("/api/index"):
+        return None
+
     protected_path = (
         request.path in {"/", "/static/index.html"}
         or request.path.startswith("/api/")
