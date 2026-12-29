@@ -558,6 +558,11 @@ def index() -> Any:
     return response
 
 
+@app.route("/favicon.ico")
+def favicon() -> Any:
+    return Response(status=204)
+
+
 @app.route("/dispatcher/add-trip")
 def dispatcher_add_trip() -> Any:
     if not session.get("user_id"):

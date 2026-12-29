@@ -1,5 +1,6 @@
 import os
 import sys
+from urllib.parse import urlsplit
 
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -13,16 +14,31 @@ def app(environ, start_response):
     path = str(environ.get("PATH_INFO") or "")
     script_name = str(environ.get("SCRIPT_NAME") or "")
     original_path = path
+    request_uri = next(
+        (
+            str(environ.get(name) or "")
+            for name in (
+                "HTTP_X_ORIGINAL_URI",
+                "HTTP_X_FORWARDED_URI",
+                "HTTP_X_REWRITE_URL",
+                "RAW_URI",
+                "REQUEST_URI",
+            )
+            if environ.get(name)
+        ),
+        "",
+    )
+    uri_path = urlsplit(request_uri).path if request_uri else ""
 
-    prefixes = ("/api/index", "/api/index/")
-    if path in ("/api", "/api/", "/api/index", "/api/index/"):
-        public_path = "/"
-    elif path.startswith("/api/index/"):
+    candidate = uri_path or path
+    if candidate.startswith("/api/index"):
+        public_path = candidate[len("/api/index"):] or "/"
+    elif candidate:
+        public_path = candidate
+    elif path.startswith("/api/index"):
         public_path = path[len("/api/index"):] or "/"
-    elif script_name.startswith("/api/index"):
-        public_path = path or "/"
     else:
-        public_path = path or "/"
+        public_path = "/"
 
     if not public_path.startswith("/"):
         public_path = f"/{public_path}"
@@ -35,6 +51,7 @@ def app(environ, start_response):
             {
                 "original_path": original_path,
                 "script_name": script_name,
+                "request_uri": request_uri,
                 "public_path": public_path,
             },
             flush=True,
